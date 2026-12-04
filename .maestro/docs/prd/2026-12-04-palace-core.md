@@ -1,8 +1,8 @@
 # Palace core
-**Status:** Approved
+**Status:** Draft
 **Design:** docs/design.md@5ec0827b1b527a13fa213bb125cc80a81a5453ec
 
-Requirements for the first version of Palace in this repository. The design owns mechanism: table shapes, the facts-lookup query, lock statements, and replay. This PRD states the behaviour a test can check and points at the design for how a store implements it. Decisions in the design's Decisions section are closed. The user accepted every answer under "Decided answers" on 2026-12-04, as written. Status stays Draft until the controller approves.
+Requirements for the first version of Palace in this repository. The design owns mechanism: table shapes, the facts-lookup query, lock statements, and replay. This PRD states the behaviour a test can check and points at the design for how a store implements it. Decisions in the design's Decisions section are closed. The user accepted every answer under "Decided answers" on 2026-12-04, as written.
 
 ## Problem
 
@@ -55,9 +55,7 @@ External dependencies, with the floors decided in Q5: Rust 1.91, bundled SQLite,
 
 The backlog follows the brief's order, with the review split of SQLite and of the Elixir binding. F2, F3, F4, and F5 each add cases to one conformance suite and leave that suite passing on SQLite. F2 is schema, unkeyed `assert`, and current-state recall, and it is where the shared suite is defined. F3 is keyed replacement, including `previous` and two writers against one store. F4 adds endings and the earlier-fact chain. F5 adds record correction, historical reads, the replay property, and the reproducibility test. F2's cases do not define a placeholder error for an occupied keyed slot; keyed behaviour first appears in F3.
 
-Export and import (F7) follow the Postgres backend (F6). The Elixir binding (F8) depends only on F6, so it can land before export and import. Its criteria cover the operations the Rust core exposes through F6, and they do not include `export` or `import`. Elixir export and import (F9) depends on both F7 and F8, and checks that an Elixir `export` then `import` into an empty world on the other backend leaves `recall` unchanged. The recall benchmark (F10) depends only on F6, so it can be built as soon as Postgres passes the suite. GitHub Actions is not a trailing sub-feature: F1 starts the workflow, F6 runs plain `cargo test` with the Postgres URL set, and F8 adds the Elixir tests after that. That placement is a choice of this draft; the reason is under Risks and open questions. Criteria that exist because of that choice are tagged `(CI placement, see Risks and open questions)`.
-
-Issue stays empty until a feature issue exists.
+Export and import (F7) follow the Postgres backend (F6). The Elixir binding (F8) depends only on F6, so it can land before export and import. Its criteria cover the operations the Rust core exposes through F6, and they do not include `export` or `import`. Elixir export and import (F9) depends on both F7 and F8, and checks that an Elixir `export` then `import` into an empty world on the other backend leaves `recall` unchanged. The recall benchmark (F10) depends only on F6, so it can be built as soon as Postgres passes the suite. GitHub Actions is not a trailing sub-feature: F1 starts the workflow, F6 runs plain `cargo test` with the Postgres URL set, and F8 adds the Elixir tests after that. That placement is decided: the F1, F6, and F8 criteria as written. The reason is under Risks. Criteria that record it are tagged `(CI, see Risks)`.
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
@@ -85,8 +83,8 @@ This sub-feature changes no user interface.
 - Given positions `[2, 5]`, `[2, 5, 3]`, `[2, 6]`, `[2, 4]`, and `[3]` When the library orders them Then the order is `[2, 4]`, `[2, 5]`, `[2, 5, 3]`, `[2, 6]`, `[3]`, and a shorter prefix sorts first, so `[2, 5]` sorts before both `[2, 5, -1]` and `[2, 5, 0]`.
 - Given the positions `[]`, `[-1]`, `[0]`, and `[1]` When they are encoded to bytes and ordered by those bytes Then each integer uses 8 big-endian bytes with the sign bit flipped, `[0]` encodes as the eight bytes `80 00 00 00 00 00 00 00`, `[]` encodes as zero bytes and sorts first, and byte order matches position order.
 - Given the encoding of `[-1, 2, 5]` When it is decoded Then the position is `[-1, 2, 5]`.
-- Given a byte string whose length is not a multiple of 8 When it is decoded Then decoding returns an error.
-- Given a pull request at the F1 workflow, before F6 extends it When GitHub Actions runs `.github/workflows/ci.yml` Then it runs `cargo test` on Rust 1.91 and the job passes. (CI placement, see Risks and open questions) (see Q5)
+- Given a byte string whose length is not a multiple of 8 When it is decoded Then decoding returns `invalid_position`. (see Q3)
+- Given a pull request at the F1 workflow, before F6 extends it When GitHub Actions runs `.github/workflows/ci.yml` Then it runs `cargo test` on Rust 1.91 and the job passes. (CI, see Risks) (see Q5)
 
 ### F2. SQLite schema, unkeyed assert and current recall
 
@@ -99,9 +97,9 @@ Depends on F1. The conformance suite created here lives with the core crate. Lat
 - Given a store whose `schema_version` is greater than the library's version When open runs Then it returns `schema_too_new` and the existing rows are unchanged. (see Q3)
 - Given a new world id and one unkeyed `assert` of observer `rand`, subject `moiraine`, position `[1]`, and payload bytes `p` When the call returns Then it creates the world row, returns fact id `1` and seq `1`, and those two numbers are equal. (see Q4)
 - Given that world When a second unkeyed `assert` runs Then it returns seq `2`. (see Q4)
-- Given a world id that has no log entries When `recall` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
-- Given a world id that has no log entries When `recall_all` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
-- Given a world id that has no log entries When `history` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
+- Given a world id that has no log entries When `recall` runs Then the result is empty, `as_of_seq` is `0`, and the worlds-row probe for that id returns 0. (see Q4)
+- Given a world id that has no log entries When `recall_all` runs Then the result is empty, `as_of_seq` is `0`, and the worlds-row probe for that id returns 0. (see Q4)
+- Given a world id that has no log entries When `history` runs Then the result is empty, `as_of_seq` is `0`, and the worlds-row probe for that id returns 0. (see Q4)
 - Given an assert whose world id, observer, or subject is empty, or whose key is present and empty When the call runs Then it returns `empty_argument` and the log head is unchanged. (assumption: empty identifiers are rejected) (see Q3)
 - Given two unkeyed asserts for one pair with overlapping positions and payloads that include a non-UTF-8 byte When `recall` runs at a position both cover Then both memories are returned with those exact payload bytes, `key` null, `previous` null, `timeline` `main`, and no `recorded_at`.
 - Given unkeyed facts for one pair with different `valid_from` values When `recall` runs at a position that holds more than one Then the memories are ordered by `valid_from` then `id`.
@@ -109,7 +107,7 @@ Depends on F1. The conformance suite created here lives with the core crate. Lat
 - Given 1,000 live facts for one pair When current-state `recall` runs on SQLite and the test reads `EXPLAIN QUERY PLAN` Then the plan names the `facts_lookup` index from the design, the statement reads `facts`, and it does not read `log`.
 - Given asserts for two subjects When `recall_all` runs for that observer at `at` Then every held memory is returned with its `subject`, ordered by `subject`, then `valid_from`, then `id`. (assumption: recall_all shape)
 - Given several unkeyed asserts for one pair When `history` runs Then the entries are in `seq` order and include `seq`, `op`, `target_seq`, `timeline`, `observer`, `subject`, `key`, `at`, `payload`, and `recorded_at`. (assumption: history carries the log's wall-clock field)
-- Given the conformance cases When they are written Then each case opens its store through one entry point shared by every backend and asserts only on behaviour visible through the storage interface (ids, seqs, payloads, errors), never on SQLite types or file paths, so the Postgres row runs the same case bodies.
+- Given the conformance cases When they are written Then each case opens its store through one entry point shared by every backend, each backend supplies one inspection probe to the suite that returns the number of `worlds` rows for a world id and works on both backends, and each case asserts only on behaviour visible through the storage interface or that probe (ids, seqs, payloads, errors, and that row count), never on SQLite types or file paths, so the Postgres row runs the same case bodies.
 - Given the public items of the crate When the crate is built with `#![deny(missing_docs)]` Then the build succeeds and those items carry doc comments.
 - Given `README.md` When a reader opens it and `cargo test` runs Then it shows opening a SQLite store, one `assert`, and one `recall`, and that example runs as a doctest or an example under `cargo test`.
 - Given the F2 conformance cases When `cargo test` runs Then those cases pass on SQLite.
@@ -144,19 +142,21 @@ As a host developer, I can end a memory at a position and read the earlier memor
 
 ### F5. Revert and reproducible reads
 
-As a host developer, I can undo one mistaken log entry and reproduce an earlier answer after later writes and reverts. The normative state is the design's replay rule: apply active log entries in `seq` order. Depends on F4. This sub-feature changes no user interface.
+As a host developer, I can undo one mistaken log entry and reproduce an earlier answer after later writes and reverts. The normative state is the design's replay rule: apply active log entries in `seq` order. An invalidate whose target assert is not active has no effect; reverting the revert of that assert makes the invalidate apply again (see Q2). Depends on F4. This sub-feature changes no user interface.
 
 - Given an earlier assert seq in the same world When `revert` runs on it Then `recall` at the fact's position no longer returns that fact, `history` still contains the assert and the new revert entry, and the call returns the revert entry's seq. (assumption: revert returns its new seq)
 - Given a revert entry that is still active When `revert` runs on that revert's seq Then the original assert is visible to `recall` again.
 - Given a seq that has no entry in that world, including a seq that exists only in another world When `revert` runs Then it returns `revert_target_missing` and the log head is unchanged. (see Q2) (see Q3)
 - Given an assert that already has an active revert When `revert` runs on that assert's seq again Then it returns `revert_target_inactive` and the log head is unchanged. (see Q2) (see Q3)
 - Given a fact that has been reverted and not restored When `invalidate` runs for its fact id Then the call returns `fact_not_found` and the log head is unchanged. (see Q1)
+- Given an assert at `[1]` and an `invalidate` of that fact at `[5]` When `revert` runs on the assert's seq Then the call succeeds, `recall` at `[1]` returns no fact, and `history` contains the assert, the invalidate, and the revert. (see Q2)
+- Given that assert, that invalidate at `[5]`, and that revert of the assert When `revert` runs on the revert's seq Then `recall` at `[1]` returns the fact and `recall` at `[5]` does not, so the fact is held again and ended at the invalidate's `at`. (see Q2)
 - Given writes and a revert after sequence N When `recall` runs with `as_of_seq` N Then the read applies only entries up to N and only reverts recorded up to N, so a fact reverted after N is still visible, and `recall_all` with that same `as_of_seq` follows the same rule.
 - Given `as_of_seq` `0` When `recall` runs Then the memories are empty, because a read as of N applies log entries up to N and sequences start at 1.
 - Given `as_of_seq` greater than the log head When `recall` or `recall_all` runs Then the call returns `seq_out_of_range` and writes nothing. (see Q3)
 - Given a recorded `as_of_seq` When further asserts, invalidates, and reverts are committed and `recall` is called with that `as_of_seq` Then the structured result equals the original and the suite's canonical encoding of the two results is byte-identical. The encoding uses fixed field order `world`, `observer`, `subject`, `timeline`, `at`, `as_of_seq`, `memories`, and for each memory `id`, `key`, `value` as length-prefixed raw bytes, `valid_from`, `valid_to`, `previous`, then `earlier` when present.
 - Given a current-state `recall` When the test changes that memory's payload in `facts` only Then a current-state `recall` returns the changed payload and a `recall` with an older `as_of_seq` returns the payload from the log.
-- Given a generated sequence of `assert`, `invalidate`, and `revert`, including calls Q1, Q2, and Q7 reject When the property test replays the log with a checker that is not the store's facts writer Then every `facts` row equals that replay, every replayed fact is present, and each rejected call left the log head unchanged. (see Q1) (see Q2) (see Q7)
+- Given a generated sequence of `assert`, `invalidate`, and `revert`, including calls Q1, Q2, and Q7 reject and an invalidate whose assert is later reverted When the property test replays the log with a checker that is not the store's facts writer Then an invalidate whose target assert is not active (never asserted, or currently reverted) has no effect, that invalidate applies again when the revert of its assert is itself reverted, every `facts` row equals that replay, every replayed fact is present, and each rejected call left the log head unchanged. (see Q1) (see Q2) (see Q7)
 - Given the F2, F3, F4, and F5 conformance cases, including the property test and the reproducibility test When `cargo test` runs Then those cases pass on SQLite.
 
 **Epic: Postgres**
@@ -179,7 +179,7 @@ As a host developer, I can run the same memory operations on Postgres, including
 - Given that same held lock When the raw session releases it Then the Palace write to world A completes only after the release.
 - Given the ordered migrations the Postgres backend exposes When a host applies those statements to an empty database and then the library opens it Then `schema_version` matches a database the library migrated itself, a further open runs no migration statements, and a database with a newer `schema_version` returns `schema_too_new` with its rows unchanged.
 - Given `CONTRIBUTING.md` When a contributor reads it Then it explains starting `compose.yaml`, setting `PALACE_TEST_POSTGRES_URL`, and running `cargo test`.
-- Given a pull request after this sub-feature When GitHub Actions runs Then the workflow starts `compose.yaml`, sets `PALACE_TEST_POSTGRES_URL`, and runs plain `cargo test`, which passes the SQLite and Postgres suites. (CI placement, see Risks and open questions)
+- Given a pull request after this sub-feature When GitHub Actions runs Then the workflow starts `compose.yaml`, sets `PALACE_TEST_POSTGRES_URL`, and runs plain `cargo test`, which passes the SQLite and Postgres suites. (CI, see Risks)
 - Given the Postgres row has landed and the Elixir binding is not yet in the test command When the Maestro test command in `.maestro/config.yml` is read Then that command is `cargo test`.
 
 **Epic: Portability and Elixir**
@@ -194,7 +194,7 @@ As a host developer, I can move one world's whole log from SQLite to Postgres an
 - Given a document with a timeline other than `main`, a gap or duplicate in `seq`, a version greater than `1`, or malformed JSON When `import` runs Then it returns `import_invalid` and the destination log head is unchanged. (see Q6) (see Q3)
 - Given a destination world that already has a log entry When `import` runs Then it returns `import_not_empty` and the existing entries are unchanged. (see Q6) (see Q3)
 - Given a successful import whose highest seq is N When `assert` runs in that world Then the new seq is `N+1`.
-- Given `export` of a world with no log entries When it returns Then the document is a valid empty version `1` log and the `worlds` table has no new row. (see Q4) (see Q6)
+- Given `export` of a world with no log entries When it returns Then the document is a valid empty version `1` log and the worlds-row probe for that id returns 0. (see Q4) (see Q6)
 - Given the conformance suite including these export and import cases When it runs on SQLite and on Postgres Then both runs pass. The cross-backend round trip runs in a test that opens both stores.
 
 ### F8. Elixir binding
@@ -215,7 +215,7 @@ As an Elixir developer, I can call the Palace operations that exist once Postgre
 - Given `PALACE_TEST_POSTGRES_URL` is unset When `mix test` runs Then the Elixir Postgres cases fail the process and name that variable.
 - Given `PALACE_TEST_POSTGRES_URL` is set to the Compose database When `mix test` runs Then an Elixir `recall` against Postgres passes.
 - Given the binding has landed When the Maestro test command in `.maestro/config.yml` runs Then it runs `cargo test` and then `mix test` in `bindings/elixir`, and a failing Elixir test fails that command.
-- Given a pull request after this sub-feature When GitHub Actions runs Then the job runs plain `cargo test` with `PALACE_TEST_POSTGRES_URL` set and then the Elixir tests, in that order, from source. (CI placement, see Risks and open questions)
+- Given a pull request after this sub-feature When GitHub Actions runs Then the job runs plain `cargo test` with `PALACE_TEST_POSTGRES_URL` set and then the Elixir tests, in that order, from source. (CI, see Risks)
 
 ### F9. Elixir export and import
 
@@ -255,7 +255,7 @@ Ruled out, not deferred: a Postgres extension, a custom storage engine, and adop
 
 **Evidence.** The problem and the four audiences come from the design. The interview fixed scope and done-ness. There is no measured demand, so this PRD does not set an adoption or latency target.
 
-**CI placement.** This draft starts `.github/workflows/ci.yml` in F1, adds Postgres in F6, and adds the Elixir tests in F8. The discovery notes put a single CI sub-feature last, and they mark that placement as an inference from the done line, not as an interview sequence. The brief asks this draft to choose. The workflow starts with the scaffold so every pull request is checked as soon as the crate builds, and each later branch adds the command it introduces. The done line, Rust on both stores and then Elixir on every pull request, becomes true when F8 merges. F10 stays off the required check because v1 has no latency threshold. Approval can collect CI into one final sub-feature; the criteria tagged `(CI placement, see Risks and open questions)` are the ones that move.
+**CI placement.** CI starts `.github/workflows/ci.yml` in F1, adds Postgres in F6, and adds the Elixir tests in F8. That placement is decided: the F1, F6, and F8 criteria as written. The discovery notes put a single CI sub-feature last, and they mark that placement as an inference from the done line, not as an interview sequence. The workflow starts with the scaffold so every pull request is checked as soon as the crate builds, and each later branch adds the command it introduces. The done line, Rust on both stores and then Elixir on every pull request, becomes true when F8 merges. F10 stays off the required check because v1 has no latency threshold.
 
 **Plain `cargo test`.** From F6 on, plain `cargo test` at the workspace root runs the Postgres conformance cases, and an unset `PALACE_TEST_POSTGRES_URL` fails that process. A Cargo alias cannot shadow the built-in `test` command, so the implementer must use another arrangement (for example, a dev-dependency of the crate on itself with the `postgres` feature, or a workspace test member that enables it). Library consumers' default features stay `sqlite` only. The Maestro test command stays `cargo test` through F6 and becomes `cargo test` then `mix test` in `bindings/elixir` in F8. CI runs plain `cargo test` with the URL set.
 
@@ -275,11 +275,11 @@ Ruled out, not deferred: a Postgres extension, a custom storage engine, and adop
 
 #### Q2. Can `revert` target only an earlier entry in the same world, and what happens for a missing or already reverted seq?
 
-**Decision (user, 2026-12-04):** `revert` accepts only an existing earlier seq in the same world whose entry is still active. A missing seq, another world's seq, or a seq that already has an active revert returns an error and appends nothing. Reverting an active revert entry is allowed and restores its target. **Reason:** The design already says that reverting a revert restores the entry. A second revert of the inactive entry would be a different undo. Replay then stays "skip entries with an active revert," and a rejected call does not add a log row.
+**Decision (user, 2026-12-04):** `revert` accepts only an existing earlier seq in the same world whose entry is still active. A missing seq, another world's seq, or a seq that already has an active revert returns an error and appends nothing. Reverting an active revert entry is allowed and restores its target. **Amended (2026-12-04):** Revert of an assert that a later invalidate targets succeeds. During replay, an invalidate whose target assert is not active (never asserted, or currently reverted) has no effect, because the design's `revert` undoes an entry as if it had never been recorded ([Operations](../../../docs/design.md#operations)). If that revert is itself reverted, the assert is active again and the invalidate applies again. **Reason:** The design already says that reverting a revert restores the entry. A second revert of the inactive entry would be a different undo. Replay skips an entry that has an active revert, and an invalidate whose target assert is not active changes no fact. A rejected call does not add a log row.
 
 #### Q3. What errors exist, and how are they represented in Rust and Elixir?
 
-**Decision (user, 2026-12-04):** Rust operations return `Result<T, PalaceError>` with one variant per rejected case named in this PRD (`schema_too_new`, `empty_argument`, `duplicate_start`, `fact_not_found`, `invalidate_out_of_range`, `revert_target_missing`, `revert_target_inactive`, `seq_out_of_range`, `import_invalid`, `import_not_empty`, `store_unavailable`). Elixir returns `{:ok, value}` or `{:error, %{code: atom, message: binary}}` with those names, plus `json_unsupported` when a term cannot be encoded as JSON, and does not raise for those cases. **Reason:** Data in, data out: callers match a code, including across the NIF, and a rejected call appends nothing so the log remains a replayable record of successful operations.
+**Decision (user, 2026-12-04):** Rust operations return `Result<T, PalaceError>` with one variant per rejected case named in this PRD (`schema_too_new`, `empty_argument`, `invalid_position`, `duplicate_start`, `fact_not_found`, `invalidate_out_of_range`, `revert_target_missing`, `revert_target_inactive`, `seq_out_of_range`, `import_invalid`, `import_not_empty`, `store_unavailable`). Elixir returns `{:ok, value}` or `{:error, %{code: atom, message: binary}}` with those names, plus `json_unsupported` when a term cannot be encoded as JSON, and does not raise for those cases. **Amended (2026-12-04):** A malformed position encoding, such as a byte string whose length is not a multiple of 8, returns `invalid_position`. **Reason:** Data in, data out: callers match a code, including across the NIF, and a rejected call appends nothing so the log remains a replayable record of successful operations.
 
 #### Q4. Are worlds created implicitly or explicitly?
 
@@ -287,7 +287,7 @@ Ruled out, not deferred: a Postgres extension, a custom storage engine, and adop
 
 #### Q5. What minimum Rust, Postgres, Elixir, and OTP versions are supported?
 
-**Decision (user, 2026-12-04):** Rust 1.91 (edition 2024), Postgres 16, Elixir 1.18, and OTP 27. CI and `compose.yaml` pin those floors; newer patch releases of the same majors are accepted. **Reason:** The design needs no newer language feature. Pinning the floors in CI makes the claim fail a test when the build stops supporting them. Postgres 16 remains a supported major through November 2028, and the design's SQL runs on it, so CI and the Compose file pin that major.
+**Decision (user, 2026-12-04):** Rust 1.91 (edition 2024), Postgres 16, Elixir 1.18, and OTP 27. CI and `compose.yaml` pin those floors; these are minimum versions; newer releases are expected to work, and CI tests the floors. **Reason:** The design needs no newer language feature. Pinning the floors in CI makes the claim fail a test when the build stops supporting them. Postgres 16 remains a supported major through November 2028, and the design's SQL runs on it, so CI and the Compose file pin that major.
 
 #### Q6. What is the canonical export, and what does `import` reject?
 

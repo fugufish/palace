@@ -61,6 +61,8 @@ The current Maestro test command is `cargo test`; it must also run the Elixir te
 
 ## Open questions
 
+All eight were decided by the user on 2026-12-04; see 'Decided answers' in the PRD.
+
 - What should `invalidate` do if `at` precedes the fact's `valid_from`, or if the fact has already ended? ([Operations](../../../docs/design.md#operations); [Keys and replacement](../../../docs/design.md#keys-and-replacement))
 - Can `revert(seq)` target only an earlier entry in the same world, and what should happen for a nonexistent sequence or an entry that has already been reverted? ([Operations](../../../docs/design.md#operations); [What the state is](../../../docs/design.md#what-the-state-is))
 - What error cases are part of the Rust and Elixir APIs, and how are errors represented? The design mentions Elixir error tests but does not define an error contract. ([Operations](../../../docs/design.md#operations); [Packaging](../../../docs/design.md#packaging))
