@@ -1,5 +1,5 @@
 # Palace core
-**Status:** Draft
+**Status:** Approved
 **Design:** docs/design.md@5ec0827b1b527a13fa213bb125cc80a81a5453ec
 
 Requirements for the first version of Palace in this repository. The design owns mechanism: table shapes, the facts-lookup query, lock statements, and replay. This PRD states the behaviour a test can check and points at the design for how a store implements it. Decisions in the design's Decisions section are closed. The user accepted every answer under "Decided answers" on 2026-12-04, as written.
