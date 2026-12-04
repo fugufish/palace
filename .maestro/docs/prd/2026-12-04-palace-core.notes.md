@@ -59,7 +59,7 @@ Items 1–4 follow the stated order. Export/import is an additional work item af
 
 The current Maestro test command is `cargo test`; it must also run the Elixir tests once the binding exists.
 
-## Open questions
+## Resolved questions
 
 All eight were decided by the user on 2026-12-04; see 'Decided answers' in the PRD.
 
