@@ -61,16 +61,16 @@ Issue stays empty until a feature issue exists.
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Workspace and positions | Foundation and SQLite | Rust library hosts | — | |
-| F2 | SQLite schema, unkeyed assert and current recall | Foundation and SQLite | Rust library hosts | F1 | |
-| F3 | Keyed replacement | Foundation and SQLite | Rust library hosts | F2 | |
-| F4 | Invalidate and earlier memories | Foundation and SQLite | Rust library hosts | F3 | |
-| F5 | Revert and reproducible reads | Foundation and SQLite | Rust library hosts | F4 | |
-| F6 | Postgres backend | Postgres | Rust library hosts | F5 | |
-| F7 | Export and import | Portability and Elixir | Rust and Elixir hosts | F6 | |
-| F8 | Elixir binding | Portability and Elixir | Elixir application developers | F6 | |
-| F9 | Elixir export and import | Portability and Elixir | Elixir application developers | F7, F8 | |
-| F10 | Recall benchmark | Performance | Rust library hosts | F6 | |
+| F1 | Workspace and positions | Foundation and SQLite | Rust library hosts | — | #5 |
+| F2 | SQLite schema, unkeyed assert and current recall | Foundation and SQLite | Rust library hosts | F1 | #6 |
+| F3 | Keyed replacement | Foundation and SQLite | Rust library hosts | F2 | #7 |
+| F4 | Invalidate and earlier memories | Foundation and SQLite | Rust library hosts | F3 | #8 |
+| F5 | Revert and reproducible reads | Foundation and SQLite | Rust library hosts | F4 | #9 |
+| F6 | Postgres backend | Postgres | Rust library hosts | F5 | #10 |
+| F7 | Export and import | Portability and Elixir | Rust and Elixir hosts | F6 | #11 |
+| F8 | Elixir binding | Portability and Elixir | Elixir application developers | F6 | #12 |
+| F9 | Elixir export and import | Portability and Elixir | Elixir application developers | F7, F8 | #13 |
+| F10 | Recall benchmark | Performance | Rust library hosts | F6 | #14 |
 
 **Epic: Foundation and SQLite**
 
