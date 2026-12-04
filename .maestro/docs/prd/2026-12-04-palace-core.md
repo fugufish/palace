@@ -2,7 +2,7 @@
 **Status:** Draft
 **Design:** docs/design.md@5ec0827b1b527a13fa213bb125cc80a81a5453ec
 
-Requirements for the first version of Palace in this repository. The design owns mechanism: table shapes, the facts-lookup query, lock statements, and replay. This PRD states the behaviour a test can check and points at the design for how a store implements it. Decisions in the design's Decisions section are closed. Answers under "Proposed answers for approval" are proposals for the approval review.
+Requirements for the first version of Palace in this repository. The design owns mechanism: table shapes, the facts-lookup query, lock statements, and replay. This PRD states the behaviour a test can check and points at the design for how a store implements it. Decisions in the design's Decisions section are closed. The user accepted every answer under "Decided answers" on 2026-12-04, as written. Status stays Draft until the controller approves.
 
 ## Problem
 
@@ -22,7 +22,7 @@ The first version is a Rust library in this monorepo, with SQLite and Postgres b
 - Every row written in this version uses timeline `main`. The column exists from the first migration.
 - Licence is MIT OR Apache-2.0, as already recorded in the design.
 - Postgres tests read `PALACE_TEST_POSTGRES_URL`. The repository ships a Compose file that starts Postgres. When the variable is unset, those tests fail the run. A green run of the project test command is a run in which SQLite and Postgres both passed.
-- Version floors are proposed in Q5. This draft pins Rust 1.91, Postgres 16, Elixir 1.18, and OTP 27.
+- Version floors are the ones decided in Q5: Rust 1.91, Postgres 16, Elixir 1.18, and OTP 27.
 - An Elixir application that uses the Postgres store does not enlist Palace in an Ecto transaction. Palace opens its own connections. See [Packaging](../../../docs/design.md#packaging).
 
 ## Who it serves
@@ -49,7 +49,7 @@ Outcomes are conditions of the finished version. Sub-features are the build slic
 7. **Done means source plus CI.** The crate and the Elixir binding build and pass tests from source in this repository. After F8, GitHub Actions runs, on every pull request, plain `cargo test` on SQLite and Postgres and then the Elixir tests. Publishing to crates.io or Hex, and precompiled NIF binaries, are not required. Source: the interview's done line.
 8. **Current-state recall is measurable and unbounded by a latency gate.** A repeatable command times current-state `recall` on both backends, using the indexed facts lookup, and prints a duration. There is no pass/fail latency number. Source: the interview's performance decision and the design's current-state lookup.
 
-External dependencies, with floors proposed in Q5: Rust 1.91, bundled SQLite, Postgres 16, Elixir 1.18, OTP 27, Docker (for the Compose file), and GitHub Actions. Sub-feature order and dependencies are in the table below.
+External dependencies, with the floors decided in Q5: Rust 1.91, bundled SQLite, Postgres 16, Elixir 1.18, OTP 27, Docker (for the Compose file), and GitHub Actions. Sub-feature order and dependencies are in the table below.
 
 ## Sub-features
 
@@ -80,13 +80,13 @@ As a host developer, I can depend on the Palace workspace and get the same order
 
 This sub-feature changes no user interface.
 
-- Given the repository When `cargo test` runs on Rust 1.91 Then the workspace at `Cargo.toml` builds `crates/palace`, the crate's licence field is `MIT OR Apache-2.0`, both licence files remain, `rust-version` is `1.91`, the crate uses Rust edition 2024, and the tests pass without `PALACE_TEST_POSTGRES_URL`, because this row does not add the Postgres backend yet. (proposed, see Q5)
+- Given the repository When `cargo test` runs on Rust 1.91 Then the workspace at `Cargo.toml` builds `crates/palace`, the crate's licence field is `MIT OR Apache-2.0`, both licence files remain, `rust-version` is `1.91`, the crate uses Rust edition 2024, and the tests pass without `PALACE_TEST_POSTGRES_URL`, because this row does not add the Postgres backend yet. (see Q5)
 - Given the default features When the crate is built Then the `sqlite` feature is enabled and the `postgres` feature is available and disabled. (assumption: sqlite on by default)
 - Given positions `[2, 5]`, `[2, 5, 3]`, `[2, 6]`, `[2, 4]`, and `[3]` When the library orders them Then the order is `[2, 4]`, `[2, 5]`, `[2, 5, 3]`, `[2, 6]`, `[3]`, and a shorter prefix sorts first, so `[2, 5]` sorts before both `[2, 5, -1]` and `[2, 5, 0]`.
 - Given the positions `[]`, `[-1]`, `[0]`, and `[1]` When they are encoded to bytes and ordered by those bytes Then each integer uses 8 big-endian bytes with the sign bit flipped, `[0]` encodes as the eight bytes `80 00 00 00 00 00 00 00`, `[]` encodes as zero bytes and sorts first, and byte order matches position order.
 - Given the encoding of `[-1, 2, 5]` When it is decoded Then the position is `[-1, 2, 5]`.
 - Given a byte string whose length is not a multiple of 8 When it is decoded Then decoding returns an error.
-- Given a pull request at the F1 workflow, before F6 extends it When GitHub Actions runs `.github/workflows/ci.yml` Then it runs `cargo test` on Rust 1.91 and the job passes. (CI placement, see Risks and open questions) (proposed, see Q5)
+- Given a pull request at the F1 workflow, before F6 extends it When GitHub Actions runs `.github/workflows/ci.yml` Then it runs `cargo test` on Rust 1.91 and the job passes. (CI placement, see Risks and open questions) (see Q5)
 
 ### F2. SQLite schema, unkeyed assert and current recall
 
@@ -96,13 +96,13 @@ Depends on F1. The conformance suite created here lives with the core crate. Lat
 
 - Given an empty SQLite file When the library opens it the first time Then it creates the `log`, `facts`, `worlds`, and `meta` tables from the design and sets `schema_version` to the library's current version.
 - Given a store that the library has already opened When the library opens it again Then `schema_version` is unchanged and the rows are unchanged.
-- Given a store whose `schema_version` is greater than the library's version When open runs Then it returns `schema_too_new` and the existing rows are unchanged. (proposed, see Q3)
-- Given a new world id and one unkeyed `assert` of observer `rand`, subject `moiraine`, position `[1]`, and payload bytes `p` When the call returns Then it creates the world row, returns fact id `1` and seq `1`, and those two numbers are equal. (proposed, see Q4)
-- Given that world When a second unkeyed `assert` runs Then it returns seq `2`. (proposed, see Q4)
-- Given a world id that has no log entries When `recall` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (proposed, see Q4)
-- Given a world id that has no log entries When `recall_all` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (proposed, see Q4)
-- Given a world id that has no log entries When `history` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (proposed, see Q4)
-- Given an assert whose world id, observer, or subject is empty, or whose key is present and empty When the call runs Then it returns `empty_argument` and the log head is unchanged. (assumption: empty identifiers are rejected) (proposed, see Q3)
+- Given a store whose `schema_version` is greater than the library's version When open runs Then it returns `schema_too_new` and the existing rows are unchanged. (see Q3)
+- Given a new world id and one unkeyed `assert` of observer `rand`, subject `moiraine`, position `[1]`, and payload bytes `p` When the call returns Then it creates the world row, returns fact id `1` and seq `1`, and those two numbers are equal. (see Q4)
+- Given that world When a second unkeyed `assert` runs Then it returns seq `2`. (see Q4)
+- Given a world id that has no log entries When `recall` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
+- Given a world id that has no log entries When `recall_all` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
+- Given a world id that has no log entries When `history` runs Then the result is empty, `as_of_seq` is `0`, and the `worlds` table has no row for that id. (see Q4)
+- Given an assert whose world id, observer, or subject is empty, or whose key is present and empty When the call runs Then it returns `empty_argument` and the log head is unchanged. (assumption: empty identifiers are rejected) (see Q3)
 - Given two unkeyed asserts for one pair with overlapping positions and payloads that include a non-UTF-8 byte When `recall` runs at a position both cover Then both memories are returned with those exact payload bytes, `key` null, `previous` null, `timeline` `main`, and no `recorded_at`.
 - Given unkeyed facts for one pair with different `valid_from` values When `recall` runs at a position that holds more than one Then the memories are ordered by `valid_from` then `id`.
 - Given unkeyed facts for one pair When `recall` runs at `at` without `as_of_seq` Then the memories are those held at `at` (`valid_from <= at` and `valid_to` absent or `at < valid_to`), `as_of_seq` equals the log head, and a fact whose `valid_from` is after `at` is absent.
@@ -120,7 +120,7 @@ As a host developer, I can correct a keyed slot by asserting at a position, incl
 
 - Given a keyed fact held at `at` whose `valid_from` is earlier than `at`, and another fact in that slot whose `valid_from` is strictly after `at` When `assert` runs at `at` Then the held fact's `valid_to` becomes `at`, the new fact starts at `at` and ends at that later `valid_from`, the later fact is unchanged, and the two ranges do not overlap.
 - Given a keyed slot whose only fact starts at `[9]` When `assert` runs at `[5]` Then the new fact covers `[5]` inclusive until `[9]` exclusive, the fact at `[9]` is still held at `[9]`, and `recall` at `[5]` returns only the new fact.
-- Given a keyed fact that already has `valid_from` equal to `at` When `assert` runs for that slot at `at` Then the call returns `duplicate_start` and the log head is unchanged. (proposed, see Q7) (proposed, see Q3)
+- Given a keyed fact that already has `valid_from` equal to `at` When `assert` runs for that slot at `at` Then the call returns `duplicate_start` and the log head is unchanged. (see Q7) (see Q3)
 - Given keyed facts in one slot When `recall` runs at `at` without `as_of_seq` Then each keyed memory's `previous` is the id of the nearest fact in that slot with an earlier `valid_from`, or null when there is none.
 - Given two handles opened against one store When they `assert` into the same world concurrently Then the store waits on a busy write lock rather than returning a transient lock error, so both calls succeed, and every assert is stored.
 - Given two handles opened against one store When they `assert` into the same world concurrently and both return Then the sequence numbers are contiguous from 1.
@@ -133,13 +133,13 @@ As a host developer, I can end a memory at a position and read the earlier memor
 
 - Given a fact with `valid_from` V and no `valid_to` When `invalidate` is called with `at` greater than V Then the fact is held only for positions `p` where `V <= p < at`, the assert remains in `history`, the invalidate entry is in `history` after it, and the call returns the seq of the new log entry. (assumption: invalidate returns its new seq)
 - Given a fact already ended at T When `invalidate` is called with `at` such that `valid_from < at < T` Then `valid_to` becomes `at` and both invalidate entries remain in the log.
-- Given `at` less than or equal to the fact's `valid_from`, or `at` greater than or equal to an existing `valid_to` When `invalidate` runs Then it returns `invalidate_out_of_range` and the log head is unchanged. (proposed, see Q1) (proposed, see Q3)
-- Given a fact id that is not an assert in that world When `invalidate` runs Then it returns `fact_not_found` and the log head is unchanged. (proposed, see Q3)
-- Given keyed facts produced by asserts at `[1]`, `[3]`, and `[5]` in one slot When `recall` at `[5]` runs with `with_previous` Then the held memory's `previous` is the id of the fact that starts at `[3]`, and `earlier` is that fact followed by the fact that starts at `[1]`, each with its payload and validity and without a nested `earlier` list. (proposed, see Q8)
+- Given `at` less than or equal to the fact's `valid_from`, or `at` greater than or equal to an existing `valid_to` When `invalidate` runs Then it returns `invalidate_out_of_range` and the log head is unchanged. (see Q1) (see Q3)
+- Given a fact id that is not an assert in that world When `invalidate` runs Then it returns `fact_not_found` and the log head is unchanged. (see Q3)
+- Given keyed facts produced by asserts at `[1]`, `[3]`, and `[5]` in one slot When `recall` at `[5]` runs with `with_previous` Then the held memory's `previous` is the id of the fact that starts at `[3]`, and `earlier` is that fact followed by the fact that starts at `[1]`, each with its payload and validity and without a nested `earlier` list. (see Q8)
 - Given a keyed fact from `[1]` invalidated at `[3]` and a later keyed assert at `[5]` When `recall` at `[5]` runs with `with_previous` Then `previous` is the id of the fact that starts at `[1]` even though `[3, 5]` holds nothing.
-- Given unkeyed facts When `recall` runs with `with_previous` Then each memory has `previous` null and `earlier` empty. (proposed, see Q8)
-- Given a fact whose `valid_from` is after `at` When `recall` runs with `with_previous` Then that fact appears neither in `memories` nor in any `earlier` list. (proposed, see Q8)
-- Given `recall` without `with_previous` When it returns Then keyed memories still include `previous` and omit `earlier`. (proposed, see Q8)
+- Given unkeyed facts When `recall` runs with `with_previous` Then each memory has `previous` null and `earlier` empty. (see Q8)
+- Given a fact whose `valid_from` is after `at` When `recall` runs with `with_previous` Then that fact appears neither in `memories` nor in any `earlier` list. (see Q8)
+- Given `recall` without `with_previous` When it returns Then keyed memories still include `previous` and omit `earlier`. (see Q8)
 - Given the F2, F3, and F4 conformance cases When `cargo test` runs Then those cases pass on SQLite.
 
 ### F5. Revert and reproducible reads
@@ -148,15 +148,15 @@ As a host developer, I can undo one mistaken log entry and reproduce an earlier 
 
 - Given an earlier assert seq in the same world When `revert` runs on it Then `recall` at the fact's position no longer returns that fact, `history` still contains the assert and the new revert entry, and the call returns the revert entry's seq. (assumption: revert returns its new seq)
 - Given a revert entry that is still active When `revert` runs on that revert's seq Then the original assert is visible to `recall` again.
-- Given a seq that has no entry in that world, including a seq that exists only in another world When `revert` runs Then it returns `revert_target_missing` and the log head is unchanged. (proposed, see Q2) (proposed, see Q3)
-- Given an assert that already has an active revert When `revert` runs on that assert's seq again Then it returns `revert_target_inactive` and the log head is unchanged. (proposed, see Q2) (proposed, see Q3)
-- Given a fact that has been reverted and not restored When `invalidate` runs for its fact id Then the call returns `fact_not_found` and the log head is unchanged. (proposed, see Q1)
+- Given a seq that has no entry in that world, including a seq that exists only in another world When `revert` runs Then it returns `revert_target_missing` and the log head is unchanged. (see Q2) (see Q3)
+- Given an assert that already has an active revert When `revert` runs on that assert's seq again Then it returns `revert_target_inactive` and the log head is unchanged. (see Q2) (see Q3)
+- Given a fact that has been reverted and not restored When `invalidate` runs for its fact id Then the call returns `fact_not_found` and the log head is unchanged. (see Q1)
 - Given writes and a revert after sequence N When `recall` runs with `as_of_seq` N Then the read applies only entries up to N and only reverts recorded up to N, so a fact reverted after N is still visible, and `recall_all` with that same `as_of_seq` follows the same rule.
 - Given `as_of_seq` `0` When `recall` runs Then the memories are empty, because a read as of N applies log entries up to N and sequences start at 1.
-- Given `as_of_seq` greater than the log head When `recall` or `recall_all` runs Then the call returns `seq_out_of_range` and writes nothing. (proposed, see Q3)
+- Given `as_of_seq` greater than the log head When `recall` or `recall_all` runs Then the call returns `seq_out_of_range` and writes nothing. (see Q3)
 - Given a recorded `as_of_seq` When further asserts, invalidates, and reverts are committed and `recall` is called with that `as_of_seq` Then the structured result equals the original and the suite's canonical encoding of the two results is byte-identical. The encoding uses fixed field order `world`, `observer`, `subject`, `timeline`, `at`, `as_of_seq`, `memories`, and for each memory `id`, `key`, `value` as length-prefixed raw bytes, `valid_from`, `valid_to`, `previous`, then `earlier` when present.
 - Given a current-state `recall` When the test changes that memory's payload in `facts` only Then a current-state `recall` returns the changed payload and a `recall` with an older `as_of_seq` returns the payload from the log.
-- Given a generated sequence of `assert`, `invalidate`, and `revert`, including calls Q1, Q2, and Q7 reject When the property test replays the log with a checker that is not the store's facts writer Then every `facts` row equals that replay, every replayed fact is present, and each rejected call left the log head unchanged. (proposed, see Q1) (proposed, see Q2) (proposed, see Q7)
+- Given a generated sequence of `assert`, `invalidate`, and `revert`, including calls Q1, Q2, and Q7 reject When the property test replays the log with a checker that is not the store's facts writer Then every `facts` row equals that replay, every replayed fact is present, and each rejected call left the log head unchanged. (see Q1) (see Q2) (see Q7)
 - Given the F2, F3, F4, and F5 conformance cases, including the property test and the reproducibility test When `cargo test` runs Then those cases pass on SQLite.
 
 **Epic: Postgres**
@@ -168,8 +168,8 @@ As a host developer, I can run the same memory operations on Postgres, including
 - Given the conformance suite from F2, F3, F4, and F5 When it runs against Postgres Then it executes those same case bodies, including the property test and the reproducibility test, and they pass.
 - Given 1,000 live facts for one pair When current-state `recall` runs on Postgres and the test sets `enable_seqscan` off for that inspection only Then the plan names the `facts_lookup` index from the design, the statement reads `facts`, and it does not read `log`.
 - Given the Postgres row has landed When a contributor runs plain `cargo test` at the workspace root with no extra flags Then the Postgres conformance cases run, and with `PALACE_TEST_POSTGRES_URL` unset the process exits non-zero naming that variable. Marking those cases ignored does not meet this criterion.
-- Given `PALACE_TEST_POSTGRES_URL` set to a closed port When open runs Then the call returns `store_unavailable`. (proposed, see Q3)
-- Given the Compose file at `compose.yaml` When a developer starts it and sets `PALACE_TEST_POSTGRES_URL` to its database Then the image is Postgres 16 and the conformance suite passes on that database. (proposed, see Q5)
+- Given `PALACE_TEST_POSTGRES_URL` set to a closed port When open runs Then the call returns `store_unavailable`. (see Q3)
+- Given the Compose file at `compose.yaml` When a developer starts it and sets `PALACE_TEST_POSTGRES_URL` to its database Then the image is Postgres 16 and the conformance suite passes on that database. (see Q5)
 - Given 20 concurrent writers asserting into one world When they all return Then every assert is stored.
 - Given 20 concurrent writers asserting into one world When a reader inspects committed rows during the run and after it Then every committed prefix `1..=max(seq)` has no gaps and the final sequences are contiguous from 1.
 - Given 20 concurrent writers asserting into one world When they all return Then fact ids equal the asserting sequence numbers.
@@ -188,13 +188,13 @@ As a host developer, I can run the same memory operations on Postgres, including
 
 As a host developer, I can move one world's whole log from SQLite to Postgres and back, and `recall` still returns the same facts and fact ids. Depends on F6. This sub-feature changes no user interface.
 
-- Given a world that contains asserts, an invalidate, and a revert When `export` runs Then the document is JSON version `1`, entries are in `seq` order, positions are integer lists, payloads are base64, `recorded_at` and `timeline` are present, and the document does not contain the `facts` table. (proposed, see Q6)
-- Given that document When `import` runs into an empty world on the other backend Then fact ids, payloads, validity ranges, and `previous` links match the source for the same `recall` arguments and `as_of_seq`, and `history` matches on `seq`, `op`, `target_seq`, and `recorded_at`. (proposed, see Q6)
-- Given a world exported from SQLite, imported into empty Postgres, exported from that Postgres world, and imported into empty SQLite When `recall` runs for the same positions and `as_of_seq` values Then the canonical recall bytes match the original SQLite world and the fact ids match. (proposed, see Q6)
-- Given a document with a timeline other than `main`, a gap or duplicate in `seq`, a version greater than `1`, or malformed JSON When `import` runs Then it returns `import_invalid` and the destination log head is unchanged. (proposed, see Q6) (proposed, see Q3)
-- Given a destination world that already has a log entry When `import` runs Then it returns `import_not_empty` and the existing entries are unchanged. (proposed, see Q6) (proposed, see Q3)
+- Given a world that contains asserts, an invalidate, and a revert When `export` runs Then the document is JSON version `1`, entries are in `seq` order, positions are integer lists, payloads are base64, `recorded_at` and `timeline` are present, and the document does not contain the `facts` table. (see Q6)
+- Given that document When `import` runs into an empty world on the other backend Then fact ids, payloads, validity ranges, and `previous` links match the source for the same `recall` arguments and `as_of_seq`, and `history` matches on `seq`, `op`, `target_seq`, and `recorded_at`. (see Q6)
+- Given a world exported from SQLite, imported into empty Postgres, exported from that Postgres world, and imported into empty SQLite When `recall` runs for the same positions and `as_of_seq` values Then the canonical recall bytes match the original SQLite world and the fact ids match. (see Q6)
+- Given a document with a timeline other than `main`, a gap or duplicate in `seq`, a version greater than `1`, or malformed JSON When `import` runs Then it returns `import_invalid` and the destination log head is unchanged. (see Q6) (see Q3)
+- Given a destination world that already has a log entry When `import` runs Then it returns `import_not_empty` and the existing entries are unchanged. (see Q6) (see Q3)
 - Given a successful import whose highest seq is N When `assert` runs in that world Then the new seq is `N+1`.
-- Given `export` of a world with no log entries When it returns Then the document is a valid empty version `1` log and the `worlds` table has no new row. (proposed, see Q4) (proposed, see Q6)
+- Given `export` of a world with no log entries When it returns Then the document is a valid empty version `1` log and the `worlds` table has no new row. (see Q4) (see Q6)
 - Given the conformance suite including these export and import cases When it runs on SQLite and on Postgres Then both runs pass. The cross-backend round trip runs in a test that opens both stores.
 
 ### F8. Elixir binding
@@ -203,12 +203,12 @@ As an Elixir developer, I can call the Palace operations that exist once Postgre
 
 - Given the workspace When the binding is built Then `bindings/elixir` is a Mix project, `bindings/elixir/native/palace_nif` is a Rustler crate and a workspace member, the NIF compiles from that source, and the Mix project declares no precompiled NIF binary.
 - Given the binding's README When a reader reads the binding section Then it shows how to open a store and call `assert` and `recall` from Elixir.
-- Given `mix.exs` and CI When the binding's tests run Then they claim Elixir 1.18 and OTP 27, and CI uses that pair. (proposed, see Q5)
+- Given `mix.exs` and CI When the binding's tests run Then they claim Elixir 1.18 and OTP 27, and CI uses that pair. (see Q5)
 - Given an Elixir map, list, string, boolean, nil, and an integer and float the JSON encoder accepts When `assert` stores them and `recall` reads them back on SQLite Then the terms match and the bytes stored in the core are JSON.
 - Given an atom other than `true`, `false`, or `nil` as a payload When `assert` runs Then the binding returns `{:error, %{code: :json_unsupported}}` and the log head is unchanged. (assumption: non-JSON terms are rejected)
 - Given the UTC instant `2023-06-09T17:45:00Z` When the binding's DateTime helper converts it Then the position is `[1686332700000000]`.
 - Given the list `[2, 5]` When it is passed as a position to `assert` and `recall` Then `recall` returns that same list.
-- Given a `duplicate_start`, an `invalidate_out_of_range`, and a `revert_target_missing` condition When each is called from Elixir Then the result is `{:error, %{code: code, message: message}}` and `code` is the Rust variant name as an atom. Domain errors do not raise. (proposed, see Q3)
+- Given a `duplicate_start`, an `invalidate_out_of_range`, and a `revert_target_missing` condition When each is called from Elixir Then the result is `{:error, %{code: code, message: message}}` and `code` is the Rust variant name as an atom. Domain errors do not raise. (see Q3)
 - Given one SQLite world When an Elixir test calls open, `assert`, `invalidate`, `revert`, `recall` with `as_of_seq` and `with_previous`, `recall_all`, and `history` with valid arguments Then each returns `{:ok, _}`.
 - Given at least 50 Elixir processes asserting distinct facts into one world When they finish Then `history` contains every fact, the sequence numbers are contiguous from 1, and fact ids match those sequences.
 - Given a store call held in flight (for example, blocked by a raw session's lock on that world) When an ordinary Elixir process does unrelated work on a normal scheduler Then that work completes within a bounded time while the store call is still in flight. (assumption: dirty I/O)
@@ -267,36 +267,36 @@ Ruled out, not deferred: a Postgres extension, a custom storage engine, and adop
 
 **Design and interview.** The design's packaging table says the Elixir package is published to Hex and that precompiled NIFs are a step before the first release. The interview moves both into a later PRD. This document follows the interview and keeps the in-repo source build. Nothing else in the design's Decisions section is reopened here.
 
-### Proposed answers for approval
+### Decided answers
 
 #### Q1. What should `invalidate` do if `at` precedes `valid_from`, or if the fact has already ended?
 
-**Proposed answer:** `invalidate` appends a log entry and sets `valid_to` to `at` only when `valid_from < at` and the fact is still held at `at`; any other `at` returns `invalidate_out_of_range`, a currently reverted assert returns `fact_not_found`, and neither error appends a log entry. **Reason:** Invalidate says the observer stopped holding the fact. An `at` outside the held range would erase the fact or reopen it, which is `revert` or a new `assert`. A rejected call writes nothing, so replay sees only entries that changed state, and the earlier log stays in place.
+**Decision (user, 2026-12-04):** `invalidate` appends a log entry and sets `valid_to` to `at` only when `valid_from < at` and the fact is still held at `at`; any other `at` returns `invalidate_out_of_range`, a currently reverted assert returns `fact_not_found`, and neither error appends a log entry. **Reason:** Invalidate says the observer stopped holding the fact. An `at` outside the held range would erase the fact or reopen it, which is `revert` or a new `assert`. A rejected call writes nothing, so replay sees only entries that changed state, and the earlier log stays in place.
 
 #### Q2. Can `revert` target only an earlier entry in the same world, and what happens for a missing or already reverted seq?
 
-**Proposed answer:** `revert` accepts only an existing earlier seq in the same world whose entry is still active. A missing seq, another world's seq, or a seq that already has an active revert returns an error and appends nothing. Reverting an active revert entry is allowed and restores its target. **Reason:** The design already says that reverting a revert restores the entry. A second revert of the inactive entry would be a different undo. Replay then stays "skip entries with an active revert," and a rejected call does not add a log row.
+**Decision (user, 2026-12-04):** `revert` accepts only an existing earlier seq in the same world whose entry is still active. A missing seq, another world's seq, or a seq that already has an active revert returns an error and appends nothing. Reverting an active revert entry is allowed and restores its target. **Reason:** The design already says that reverting a revert restores the entry. A second revert of the inactive entry would be a different undo. Replay then stays "skip entries with an active revert," and a rejected call does not add a log row.
 
 #### Q3. What errors exist, and how are they represented in Rust and Elixir?
 
-**Proposed answer:** Rust operations return `Result<T, PalaceError>` with one variant per rejected case named in this PRD (`schema_too_new`, `empty_argument`, `duplicate_start`, `fact_not_found`, `invalidate_out_of_range`, `revert_target_missing`, `revert_target_inactive`, `seq_out_of_range`, `import_invalid`, `import_not_empty`, `store_unavailable`). Elixir returns `{:ok, value}` or `{:error, %{code: atom, message: binary}}` with those names, plus `json_unsupported` when a term cannot be encoded as JSON, and does not raise for those cases. **Reason:** Data in, data out: callers match a code, including across the NIF, and a rejected call appends nothing so the log remains a replayable record of successful operations.
+**Decision (user, 2026-12-04):** Rust operations return `Result<T, PalaceError>` with one variant per rejected case named in this PRD (`schema_too_new`, `empty_argument`, `duplicate_start`, `fact_not_found`, `invalidate_out_of_range`, `revert_target_missing`, `revert_target_inactive`, `seq_out_of_range`, `import_invalid`, `import_not_empty`, `store_unavailable`). Elixir returns `{:ok, value}` or `{:error, %{code: atom, message: binary}}` with those names, plus `json_unsupported` when a term cannot be encoded as JSON, and does not raise for those cases. **Reason:** Data in, data out: callers match a code, including across the NIF, and a rejected call appends nothing so the log remains a replayable record of successful operations.
 
 #### Q4. Are worlds created implicitly or explicitly?
 
-**Proposed answer:** The first successful write in a world creates its `worlds` row in that same transaction, and sequences start at 1. `recall`, `recall_all`, `history`, and `export` of a world with no log entries return an empty replay with `as_of_seq` 0 and do not create a row. **Reason:** The operation table has no create call, and the state of a world is the replay of its log. An empty log is an empty state. Creating a row on read would persist a world the caller did not write.
+**Decision (user, 2026-12-04):** The first successful write in a world creates its `worlds` row in that same transaction, and sequences start at 1. `recall`, `recall_all`, `history`, and `export` of a world with no log entries return an empty replay with `as_of_seq` 0 and do not create a row. **Reason:** The operation table has no create call, and the state of a world is the replay of its log. An empty log is an empty state. Creating a row on read would persist a world the caller did not write.
 
 #### Q5. What minimum Rust, Postgres, Elixir, and OTP versions are supported?
 
-**Proposed answer:** Rust 1.91 (edition 2024), Postgres 16, Elixir 1.18, and OTP 27. CI and `compose.yaml` pin those floors; newer patch releases of the same majors are accepted. **Reason:** The design needs no newer language feature. Pinning the floors in CI makes the claim fail a test when the build stops supporting them. Postgres 16 remains a supported major through November 2028, and the design's SQL runs on it, so CI and the Compose file pin that major.
+**Decision (user, 2026-12-04):** Rust 1.91 (edition 2024), Postgres 16, Elixir 1.18, and OTP 27. CI and `compose.yaml` pin those floors; newer patch releases of the same majors are accepted. **Reason:** The design needs no newer language feature. Pinning the floors in CI makes the claim fail a test when the build stops supporting them. Postgres 16 remains a supported major through November 2028, and the design's SQL runs on it, so CI and the Compose file pin that major.
 
 #### Q6. What is the canonical export, and what does `import` reject?
 
-**Proposed answer:** Export is a version `1` JSON document of one world's log in `seq` order, with positions as integer lists and payloads as base64; `facts` are omitted and rebuilt by replay, and original sequence numbers are kept. Import into a world that already has entries, a version above `1`, a timeline other than `main`, a seq gap or duplicate, or malformed JSON returns an error and leaves the destination unchanged. **Reason:** The log is the source of truth, so the portable form is the log, and stable seq values keep fact ids stable. Refusing a non-empty destination and writing nothing on a bad document keeps replay deterministic and destroys nothing.
+**Decision (user, 2026-12-04):** Export is a version `1` JSON document of one world's log in `seq` order, with positions as integer lists and payloads as base64; `facts` are omitted and rebuilt by replay, and original sequence numbers are kept. Import into a world that already has entries, a version above `1`, a timeline other than `main`, a seq gap or duplicate, or malformed JSON returns an error and leaves the destination unchanged. **Reason:** The log is the source of truth, so the portable form is the log, and stable seq values keep fact ids stable. Refusing a non-empty destination and writing nothing on a bad document keeps replay deterministic and destroys nothing.
 
 #### Q7. How does keyed `assert` behave when a future fact starts at or after `at`, including two facts at the same position?
 
-**Proposed answer:** A keyed assert stores a fact that ends where the next strictly later fact in the slot begins, and that abutment is success. A keyed assert whose `at` equals an existing `valid_from` in that slot returns `duplicate_start` and writes nothing. Unkeyed asserts may share a position and are ordered by `valid_from` then fact id. **Reason:** Half-open ranges already make abutment non-overlapping, which is the design's case of inserting into an earlier chapter. Two keyed starts at the same position would both contain `at`, and `previous` is defined only for an earlier `valid_from`, so the tie has no order in the design. The host can add a finer position component or revert the earlier entry. Reject keeps every fact's range non-empty and the replay test simpler. Supersede would leave an old fact with an empty range `[at, at)` that can never be recalled, and would make the winner of two concurrent asserts depend on commit order.
+**Decision (user, 2026-12-04):** A keyed assert stores a fact that ends where the next strictly later fact in the slot begins, and that abutment is success. A keyed assert whose `at` equals an existing `valid_from` in that slot returns `duplicate_start` and writes nothing. Unkeyed asserts may share a position and are ordered by `valid_from` then fact id. **Reason:** Half-open ranges already make abutment non-overlapping, which is the design's case of inserting into an earlier chapter. Two keyed starts at the same position would both contain `at`, and `previous` is defined only for an earlier `valid_from`, so the tie has no order in the design. The host can add a finer position component or revert the earlier entry. Reject keeps every fact's range non-empty and the replay test simpler. Supersede would leave an old fact with an empty range `[at, at)` that can never be recalled, and would make the winner of two concurrent asserts depend on commit order.
 
 #### Q8. What order does `with_previous` use for the chain?
 
-**Proposed answer:** `previous` remains the id of the nearest earlier fact in the slot. With `with_previous`, each keyed memory also includes `earlier`: every fact in that slot with a strictly earlier `valid_from`, nearest first and oldest last, as fact values without a nested chain. Unkeyed memories have `previous` null and `earlier` empty. Facts that begin after `at` are absent. **Reason:** "Oldest last" is the `previous` links walked backward, which lets the host read the chain in one result. The links are still computed at read time, and a fact that starts after `at` stays hidden, as the design requires.
+**Decision (user, 2026-12-04):** `previous` remains the id of the nearest earlier fact in the slot. With `with_previous`, each keyed memory also includes `earlier`: every fact in that slot with a strictly earlier `valid_from`, nearest first and oldest last, as fact values without a nested chain. Unkeyed memories have `previous` null and `earlier` empty. Facts that begin after `at` are absent. **Reason:** "Oldest last" is the `previous` links walked backward, which lets the host read the chain in one result. The links are still computed at read time, and a fact that starts after `at` stays hidden, as the design requires.
