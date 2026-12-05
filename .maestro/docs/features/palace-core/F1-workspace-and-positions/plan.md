@@ -1,5 +1,5 @@
 # Plan: Workspace and positions
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Workspace and positions (#5)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@077be1e
 
