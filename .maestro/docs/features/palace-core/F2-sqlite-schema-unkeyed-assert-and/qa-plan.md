@@ -1,5 +1,5 @@
 # QA Plan: SQLite schema, unkeyed assert and current recall
-**Status:** Approved
+**Status:** Draft
 **Feature:** F2 SQLite schema, unkeyed assert and current recall (#6)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 
@@ -12,8 +12,8 @@ Plan covers F2, including Q3 error representation and Q4 implicit world creation
 | Id | Scenario | Source | Mode | User-facing | Test |
 | --- | --- | --- | --- | --- | --- |
 | S1 | First open of an empty SQLite file creates `log`, `facts`, `worlds`, and `meta`, and records the current schema version. | F2 | automated | n | `crates/palace/src/sqlite/schema.rs` :: `creates_tables_on_first_open` |
-| S2 | Reopening an initialized store leaves its schema version and rows unchanged; observable recall, recall_all, history, and worlds-row count are identical across reopen. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `reopen_is_idempotent::<H>`; `crates/palace/src/sqlite/schema.rs` :: `reopen_leaves_schema_version_unchanged` |
-| S3 | Opening a store with a schema version newer than this library returns `schema_too_new` and preserves the version and existing log/facts/worlds rows. | F2 | automated | n | `crates/palace/src/sqlite/schema.rs` :: `newer_schema_version_is_rejected` |
+| S2 | Reopening an initialized store leaves its schema version and rows unchanged; observable recall, recall_all, history, and worlds-row count are identical across reopen. | F2 | automated | n | `conformance::cases::reopen_is_idempotent::<H>`; `sqlite::schema::reopen_leaves_schema_version_unchanged` |
+| S3 | Opening a store with a schema version newer than this library returns `schema_too_new` and preserves the version and existing log/facts/worlds rows. | F2 | automated | n | `sqlite::schema::newer_schema_version_is_rejected` |
 | S4 | A first unkeyed assert creates its world row and returns fact id 1 and seq 1; a second assert in that world returns seq 2. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `assert_seq_and_fact_id_match::<H>` |
 | S5 | On a world with no log entries, recall returns no memories and as_of_seq 0 without creating a worlds row. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `empty_world_recall_is_empty::<H>` |
 | S6 | On a world with no log entries, recall_all returns no memories and as_of_seq 0 without creating a worlds row. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `empty_world_recall_all_is_empty::<H>` |
@@ -23,7 +23,7 @@ Plan covers F2, including Q3 error representation and Q4 implicit world creation
 | S10 | Two overlapping unkeyed asserts preserve arbitrary payload bytes, including non-UTF-8 bytes; recalled memories have null key and previous, timeline `main`, and no recorded_at field. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `recall_returns_exact_payload_and_unkeyed_fields::<H>` |
 | S11 | When multiple held facts have different valid_from positions, recall orders them by valid_from and then id. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `recall_orders_by_valid_from_then_id::<H>` |
 | S12 | Current recall uses the half-open validity range at the requested position, omits a fact starting after that position, and reports the current log head as as_of_seq. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `recall_without_as_of_seq_uses_head::<H>` |
-| S13 | With 1,000 live facts, SQLite current-state recall's query plan names `facts_lookup`, reads `facts`, and does not read `log`. | F2 | automated | n | `crates/palace/tests/conformance/sqlite.rs` :: `current_state_recall_uses_facts_lookup_index` |
+| S13 | With 1,000 live facts, SQLite current-state recall's query plan names `facts_lookup`, reads `facts`, and does not read `log`. | F2 | automated | n | `sqlite::tests::current_state_recall_uses_facts_lookup_index` in `crates/palace/src/sqlite/mod.rs` |
 | S14 | recall_all returns all held subjects for an observer in subject, valid_from, then id order. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `recall_all_orders_by_subject_then_valid_from_then_id::<H>` |
 | S15 | History preserves sequence order and returns seq, op, target_seq, timeline, observer, subject, key, at, payload, and recorded_at. | F2 | automated | n | `crates/palace/tests/conformance/cases.rs` :: `history_includes_all_fields_in_seq_order::<H>` |
 | S16 | Conformance cases use a backend-neutral open entry point and worlds-row probe, and assert only interface-visible behavior or probe results. | F2 | automated | n | `crates/palace/tests/conformance.rs` :: conformance suite build/run; `crates/palace/tests/conformance/cases.rs` :: shared cases use only `palace::*` and `Harness` |
