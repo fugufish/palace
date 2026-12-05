@@ -1,10 +1,18 @@
-use std::cmp::Ordering;
-
 use crate::PalaceError;
 
 /// An ordered list of signed position components.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Position(Vec<i64>);
+
+/// Flips the sign bit and encodes a component as sign-flipped big-endian bytes.
+fn encode_component(n: i64) -> [u8; 8] {
+    ((n as u64) ^ (1 << 63)).to_be_bytes()
+}
+
+/// Decodes sign-flipped big-endian bytes back into a component.
+fn decode_component(bytes: [u8; 8]) -> i64 {
+    (u64::from_be_bytes(bytes) ^ (1 << 63)) as i64
+}
 
 impl Position {
     /// Stores the supplied components.
@@ -22,38 +30,35 @@ impl Position {
         &self.0
     }
 
-    /// Encodes the components as bytes.
+    /// Encodes the components as sign-flipped big-endian bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
-        Vec::new()
+        self.0.iter().flat_map(|&n| encode_component(n)).collect()
     }
 
-    /// Decodes bytes into a position.
-    pub fn from_bytes(_bytes: &[u8]) -> Result<Self, PalaceError> {
-        Ok(Self(Vec::new()))
+    /// Decodes bytes into a position, or `InvalidPosition` if the length is not a multiple of 8.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PalaceError> {
+        if bytes.len() % 8 != 0 {
+            return Err(PalaceError::InvalidPosition);
+        }
+        let components = bytes
+            .chunks_exact(8)
+            .map(|chunk| decode_component(chunk.try_into().unwrap()))
+            .collect();
+        Ok(Self(components))
     }
 }
 
+/// Forwards to [`Position::from_vec`].
 impl From<Vec<i64>> for Position {
     fn from(components: Vec<i64>) -> Self {
         Self::from_vec(components)
     }
 }
 
+/// Forwards to [`Position::from_slice`].
 impl From<&[i64]> for Position {
     fn from(components: &[i64]) -> Self {
         Self::from_slice(components)
-    }
-}
-
-impl Ord for Position {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other.0.cmp(&self.0)
-    }
-}
-
-impl PartialOrd for Position {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
     }
 }
 

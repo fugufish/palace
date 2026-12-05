@@ -32,14 +32,41 @@ pub enum PalaceError {
 
 impl PalaceError {
     /// Returns the stable error code.
-    pub fn code(self) -> &'static str {
-        ""
+    pub fn code(&self) -> &'static str {
+        match self {
+            PalaceError::SchemaTooNew => "schema_too_new",
+            PalaceError::EmptyArgument => "empty_argument",
+            PalaceError::InvalidPosition => "invalid_position",
+            PalaceError::DuplicateStart => "duplicate_start",
+            PalaceError::FactNotFound => "fact_not_found",
+            PalaceError::InvalidateOutOfRange => "invalidate_out_of_range",
+            PalaceError::RevertTargetMissing => "revert_target_missing",
+            PalaceError::RevertTargetInactive => "revert_target_inactive",
+            PalaceError::SeqOutOfRange => "seq_out_of_range",
+            PalaceError::ImportInvalid => "import_invalid",
+            PalaceError::ImportNotEmpty => "import_not_empty",
+            PalaceError::StoreUnavailable => "store_unavailable",
+        }
     }
 }
 
 impl fmt::Display for PalaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("")
+        let message = match self {
+            PalaceError::SchemaTooNew => "schema is newer than this library",
+            PalaceError::EmptyArgument => "argument is empty",
+            PalaceError::InvalidPosition => "position encoding is invalid",
+            PalaceError::DuplicateStart => "keyed fact already starts at this position",
+            PalaceError::FactNotFound => "fact was not found",
+            PalaceError::InvalidateOutOfRange => "invalidate position is outside the held range",
+            PalaceError::RevertTargetMissing => "revert target is missing",
+            PalaceError::RevertTargetInactive => "revert target is inactive",
+            PalaceError::SeqOutOfRange => "sequence is past the log head",
+            PalaceError::ImportInvalid => "import document is invalid",
+            PalaceError::ImportNotEmpty => "import destination is not empty",
+            PalaceError::StoreUnavailable => "store is unavailable",
+        };
+        f.write_str(message)
     }
 }
 

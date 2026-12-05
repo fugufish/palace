@@ -2,3 +2,11 @@
 name = "palace"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+description = "Temporal memory graph"
+
+[features]
+default = ["sqlite"]
+sqlite = []
+postgres = []
