@@ -1,5 +1,5 @@
 # SQLite schema, unkeyed assert and current recall
-**Status:** Approved
+**Status:** Draft
 **Feature:** F2 SQLite schema, unkeyed assert and current recall (#6)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 **User-visible:** no — library API only; the PRD says F2 changes no user interface
@@ -144,10 +144,10 @@ impl Palace {
 
 `probe_worlds_rows` is the one inspection hook the conformance suite needs ("each backend supplies one inspection probe to the suite that returns the number of `worlds` rows for a world id"). It is `#[doc(hidden)]` and documented at the item as "not part of the stable API; used by the conformance suite" so `cargo doc` does not advertise it, while remaining a real `pub fn` so `crates/palace/tests/conformance/` — compiled as a separate crate — can call it on any `Palace`, SQLite or (from F6) Postgres, without the suite depending on either backend's private types. `#![deny(missing_docs)]` still requires a doc comment on it, same as any other public item.
 
-Private, crate-internal (`crates/palace/src/palace.rs`, not re-exported):
+Crate-internal, not re-exported (`crates/palace/src/palace.rs`). `Backend` is `pub(crate)`, not private to `palace.rs`: `crates/palace/src/sqlite/mod.rs` is a sibling module, not a child of `palace`, and Rust privacy makes a bare (module-private) item in `palace.rs` invisible there, so both the trait and the means of building a `Palace` from a `Box<dyn Backend>` have to be visible at crate scope while staying unreachable from outside the crate:
 
 ```rust
-trait Backend: Send + Sync {
+pub(crate) trait Backend: Send + Sync {
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError>;
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError>;
     fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError>;
@@ -158,9 +158,17 @@ trait Backend: Send + Sync {
 pub struct Palace {
     backend: Box<dyn Backend>,
 }
+
+impl Palace {
+    pub(crate) fn from_backend(backend: Box<dyn Backend>) -> Self {
+        Palace { backend }
+    }
+}
 ```
 
-`crates/palace/src/sqlite/mod.rs` (`#[cfg(feature = "sqlite")]`, not re-exported) defines `struct SqliteBackend(std::sync::Mutex<rusqlite::Connection>)` implementing `Backend`, and the free function `pub(crate) fn open(path: &std::path::Path) -> Result<Palace, PalaceError>` that runs the migration check and returns `Palace { backend: Box::new(SqliteBackend(..)) }`.
+`Palace`'s `backend` field stays private to `palace.rs` (no other module needs to read it, only to supply one), so `sqlite::open` builds a `Palace` through `Palace::from_backend(..)`, never through a struct literal. `Backend`'s object-safety and `Send + Sync` bound are unaffected by the visibility change; `pub(crate)` only widens who may *see* the trait and implement it, not who may import it outside the crate — `Backend` still cannot appear in any public signature, so it is not part of semver (see the rejected alternatives above).
+
+`crates/palace/src/sqlite/mod.rs` (`#[cfg(feature = "sqlite")]`, not re-exported) defines `struct SqliteBackend(std::sync::Mutex<rusqlite::Connection>)` implementing `Backend`, and the free function `pub(crate) fn open(path: &std::path::Path) -> Result<Palace, PalaceError>` that opens the connection, runs the migration check, and returns `Palace::from_backend(Box::new(SqliteBackend(..)))`.
 
 Cargo manifest additions (`crates/palace/Cargo.toml`):
 
@@ -273,10 +281,32 @@ macro_rules! conformance_suite {
     };
 }
 conformance_suite!(Sqlite);
-
-#[test]
-fn current_state_recall_uses_facts_lookup_index() { /* SQLite-only: EXPLAIN QUERY PLAN, using Sqlite::new().open() */ }
 ```
+
+The `EXPLAIN QUERY PLAN` case is not in `tests/conformance/sqlite.rs`: that file is compiled as a separate crate and can see only `palace`'s public items, but the query text it has to run `EXPLAIN QUERY PLAN` against is the exact string `SqliteBackend::recall` executes, which is private. `crates/palace/src/sqlite/mod.rs` declares that string once, as a `pub(crate)` constant `RECALL_QUERY`, and `SqliteBackend::recall` and the test both use it, so the test can never drift from production SQL by being a hand-copied second string:
+
+```rust
+// crates/palace/src/sqlite/mod.rs
+pub(crate) const RECALL_QUERY: &str =
+    "SELECT fact_id, key, timeline, payload, valid_from, valid_to \
+     FROM facts WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
+     AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) ORDER BY valid_from, fact_id";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_state_recall_uses_facts_lookup_index() {
+        // open a Palace at a tempfile path, assert 1,000 live facts through the public API,
+        // then open a second raw rusqlite::Connection to the same file and run
+        // `EXPLAIN QUERY PLAN` + RECALL_QUERY with bound parameters, asserting the plan
+        // names `facts_lookup`, reads `facts`, and does not read `log`.
+    }
+}
+```
+
+This test lives in `src/sqlite/mod.rs` (a `#[cfg(test)]` unit test, crate-internal, not in `tests/conformance/`) precisely because it is the one case that has to reach a `pub(crate)` item; every other case stays in `tests/conformance/cases.rs`, reachable only through `palace::*`, per S16.
 
 `Sqlite`'s `TempDir` is held in the struct for the harness instance's whole lifetime (one per test, since each test calls `H::new()` itself), so the backing directory is deleted only when the test function returns and the harness is dropped — after every `open()` call in that test has had a chance to reopen the same path. F6 adds `tests/conformance/postgres.rs` with a `Postgres` harness whose `new()` creates a fresh schema or database (its moral equivalent of a temp directory) and whose `open()` connects to that same schema every time, plugged into the same `conformance_suite!(Postgres)` invocation over the same `cases` module, plus its own index-plan test using `enable_seqscan off` instead of `EXPLAIN QUERY PLAN` — that case is SQLite-specific mechanism (SQLite's `EXPLAIN QUERY PLAN` syntax and output shape are not portable to Postgres) and is written once per backend rather than as a shared body, exactly as the task calls for.
 
@@ -291,12 +321,12 @@ fn current_state_recall_uses_facts_lookup_index() { /* SQLite-only: EXPLAIN QUER
 | Two unkeyed asserts, overlapping positions, non-UTF-8 payload: both returned with exact bytes, `key` null, `previous` null, `timeline` `main`, no `recorded_at` on the memory | `cases::recall_returns_exact_payload_and_unkeyed_fields::<H>` |
 | Ordering by `valid_from` then `id` | `cases::recall_orders_by_valid_from_then_id::<H>` |
 | `recall` at `at` without `as_of_seq`: correct held set, `as_of_seq` equals head, later fact absent | `cases::recall_without_as_of_seq_uses_head::<H>` |
-| 1,000 live facts; `EXPLAIN QUERY PLAN` names `facts_lookup`, reads `facts`, not `log` | `sqlite::current_state_recall_uses_facts_lookup_index` (SQLite-specific, see above) |
+| 1,000 live facts; `EXPLAIN QUERY PLAN` names `facts_lookup`, reads `facts`, not `log` | `sqlite::current_state_recall_uses_facts_lookup_index` (unit test in `src/sqlite/mod.rs`, against the `pub(crate) RECALL_QUERY` constant production code runs; see above) |
 | `recall_all` ordered by `subject`, then `valid_from`, then `id` | `cases::recall_all_orders_by_subject_then_valid_from_then_id::<H>` |
-| `history` in `seq` order with all nine fields | `cases::history_includes_all_fields_in_seq_order::<H>` |
+| `history` in `seq` order with all ten fields | `cases::history_includes_all_fields_in_seq_order::<H>` |
 | Conformance cases assert only on interface-visible behaviour and the probe | enforced by the harness design itself: `cases.rs` only has access to `palace::*` public items and `Harness::{new, open, worlds_rows}`, so a case cannot reach into SQLite types or file paths even if a future edit tried |
 | `#![deny(missing_docs)]` builds | `cargo test` itself; a missing doc comment is a compile error, not a test |
-| `README.md` doctest: open SQLite, one `assert`, one `recall` | `crates/palace/src/lib.rs` has `#![doc = include_str!("../../README.md")]`; the fenced ```rust block in `README.md` is a real doctest run by `cargo test`'s doc-test pass |
+| `README.md` doctest: open SQLite, one `assert`, one `recall` | `crates/palace/src/lib.rs` has `#![doc = include_str!("../../../README.md")]` (three levels: `src/` to `crates/palace/`, to `crates/`, to the repository root, where `README.md` lives); the fenced ```rust block in `README.md` is a real doctest run by `cargo test`'s doc-test pass |
 | F2 conformance cases pass on SQLite | `cargo test` (the whole suite above, instantiated for `Sqlite`) |
 
 ## Sequencing
