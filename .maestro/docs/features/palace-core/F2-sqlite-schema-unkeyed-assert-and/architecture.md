@@ -1,5 +1,5 @@
 # SQLite schema, unkeyed assert and current recall
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 SQLite schema, unkeyed assert and current recall (#6)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 **User-visible:** no — library API only; the PRD says F2 changes no user interface
