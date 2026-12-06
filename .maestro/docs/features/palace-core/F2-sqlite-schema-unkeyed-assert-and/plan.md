@@ -1,5 +1,5 @@
 # Plan: SQLite schema, unkeyed assert and current recall
-**Status:** Approved
+**Status:** Draft
 **Feature:** F2 SQLite schema, unkeyed assert and current recall (#6)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 
@@ -109,10 +109,12 @@ Tier is `pool` for every task. The change is library code plus one documentation
 **Tier:** pool
 **Wave:** 1
 **Depends on:** none
-**Files:** crates/palace/Cargo.toml, crates/palace/src/lib.rs, crates/palace/src/model.rs, crates/palace/src/palace.rs, crates/palace/src/sqlite/mod.rs, crates/palace/src/sqlite/schema.rs, crates/palace/tests/conformance.rs, crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, README.md
+**Files:** crates/palace/Cargo.toml, crates/palace/src/lib.rs, crates/palace/src/layout.rs, crates/palace/src/model.rs, crates/palace/src/palace.rs, crates/palace/src/sqlite/mod.rs, crates/palace/src/sqlite/schema.rs, crates/palace/tests/conformance.rs, crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, README.md
 **Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19
 
 Add the `[dependencies]`/`[dev-dependencies]`/`[features]` block from Global constraints to `crates/palace/Cargo.toml` verbatim; keep every other manifest field unchanged. Let `cargo test` generate/update `Cargo.lock`; do not hand-edit it.
+
+`crates/palace/src/layout.rs`: update F1's layout tests to match F2's manifest (no `[dependencies]`/`[dev-dependencies]` becomes rusqlite `0.43` optional with `bundled`, a `tempfile` dev-dependency, and `sqlite = ["dep:rusqlite"]` in place of `sqlite = []`), keeping every other F1 assertion unchanged.
 
 `crates/palace/src/lib.rs`: add `#![deny(missing_docs)]`, declare `mod model;`, `mod palace;`, and `#[cfg(feature = "sqlite")] mod sqlite;` each with a doc comment, re-export the eleven `model` items and `Op` plus `palace::Palace` as shown in Global constraints, and add `#![doc = include_str!("../../../README.md")]` (three `../`: `src/` to `crates/palace/` to `crates/` to the repository root) so the README's fenced block runs as a doctest.
 
