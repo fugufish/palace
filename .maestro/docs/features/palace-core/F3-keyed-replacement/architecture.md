@@ -1,5 +1,5 @@
 # Keyed replacement
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Keyed replacement (#7)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@ce6292825f1b2b3c6110cb85861aa01691e808d4
 **User-visible:** no — library API only, no UI; the PRD says F3 changes no user interface
