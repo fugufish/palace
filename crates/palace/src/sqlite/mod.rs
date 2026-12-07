@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::error::PalaceError;
 use crate::model::{
-    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, Memory, Op,
-    RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
+    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, InvalidateRequest,
+    InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
@@ -108,6 +108,11 @@ impl Backend for SqliteBackend {
             .map_or(Ok(()), |key| require_non_empty("key", key))?;
         let mut conn = self.lock()?;
         with_immediate(&mut conn, |tx| insert_assert(tx, request))
+    }
+
+    fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
+        let _ = request;
+        todo!("invalidate")
     }
 
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -314,6 +319,7 @@ fn stored_position(bytes: &[u8]) -> Result<Position, PalaceError> {
 }
 
 fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
+    let earlier = row.key.as_ref().map(|_| Vec::new());
     Ok(Memory {
         id: u64_from_i64(row.fact_id)?,
         subject: row.subject,
@@ -323,6 +329,7 @@ fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
         valid_from: stored_position(&row.valid_from)?,
         valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
         previous: row.previous.map(u64_from_i64).transpose()?,
+        earlier,
     })
 }
 
@@ -499,6 +506,7 @@ mod tests {
                 observer: "rand".to_string(),
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(at),
+                with_previous: false,
             })
             .unwrap()
     }
@@ -572,6 +580,7 @@ mod tests {
                 observer: "rand".to_string(),
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(&[1]),
+                with_previous: false,
             })
             .unwrap_err();
         assert_eq!(error, PalaceError::StoreUnavailable);

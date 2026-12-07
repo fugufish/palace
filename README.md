@@ -37,6 +37,7 @@ let recalled = store
         observer: "rand".to_string(),
         subject: "moiraine".to_string(),
         at,
+        with_previous: false,
     })
     .expect("recall");
 assert_eq!(recalled.memories[0].payload, payload);

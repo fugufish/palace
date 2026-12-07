@@ -106,6 +106,46 @@ macro_rules! conformance_suite {
         fn concurrent_same_slot_start_returns_duplicate_start() {
             cases::concurrent_same_slot_start_returns_duplicate_start::<$harness>();
         }
+        #[test]
+        fn invalidate_open_fact_ends_range_and_appends_history() {
+            cases::invalidate_open_fact_ends_range_and_appends_history::<$harness>();
+        }
+        #[test]
+        fn invalidate_shortens_end_and_keeps_both_entries() {
+            cases::invalidate_shortens_end_and_keeps_both_entries::<$harness>();
+        }
+        #[test]
+        fn invalidate_out_of_range_leaves_log_unchanged() {
+            cases::invalidate_out_of_range_leaves_log_unchanged::<$harness>();
+        }
+        #[test]
+        fn invalidate_non_assert_leaves_log_unchanged() {
+            cases::invalidate_non_assert_leaves_log_unchanged::<$harness>();
+        }
+        #[test]
+        fn recall_with_previous_earlier_is_nearest_first() {
+            cases::recall_with_previous_earlier_is_nearest_first::<$harness>();
+        }
+        #[test]
+        fn recall_with_previous_crosses_gap() {
+            cases::recall_with_previous_crosses_gap::<$harness>();
+        }
+        #[test]
+        fn recall_with_previous_unkeyed_earlier_is_empty() {
+            cases::recall_with_previous_unkeyed_earlier_is_empty::<$harness>();
+        }
+        #[test]
+        fn recall_with_previous_hides_later_starts() {
+            cases::recall_with_previous_hides_later_starts::<$harness>();
+        }
+        #[test]
+        fn recall_without_with_previous_omits_earlier() {
+            cases::recall_without_with_previous_omits_earlier::<$harness>();
+        }
+        #[test]
+        fn invalidate_follows_position_order() {
+            cases::invalidate_follows_position_order::<$harness>();
+        }
     };
 }
 

@@ -263,6 +263,7 @@ fn newer_schema_version_is_rejected() {
             observer: "rand".to_string(),
             subject: "moiraine".to_string(),
             at: at.clone(),
+            with_previous: false,
         })
         .unwrap();
     let history = palace
