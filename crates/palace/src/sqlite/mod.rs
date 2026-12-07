@@ -1,16 +1,19 @@
 /// Schema creation and version checks.
 mod schema;
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::chain::earlier_for;
 use crate::error::PalaceError;
 use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
-    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, InvalidateRequest,
-    InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
+    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
+    InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
+    RecallRequest, RecallResult,
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
@@ -49,6 +52,15 @@ const RECALL_ALL_QUERY: &str = "SELECT f.fact_id, f.subject, f.key, f.timeline, 
      FROM facts AS f WHERE f.world = ? AND f.timeline = 'main' AND f.observer = ? \
      AND f.valid_from <= ? AND (f.valid_to IS NULL OR f.valid_to > ?) \
      ORDER BY f.subject, f.valid_from, f.fact_id";
+
+const EARLIER_QUERY: &str = "SELECT fact_id, key, payload, valid_from, valid_to
+     FROM facts
+     WHERE world = ?1
+       AND timeline = 'main'
+       AND observer = ?2
+       AND subject = ?3
+       AND key IS NOT NULL
+       AND valid_from < ?4";
 
 const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
      FROM log WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
@@ -398,7 +410,6 @@ fn stored_position(bytes: &[u8]) -> Result<Position, PalaceError> {
 }
 
 fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
-    let earlier = row.key.as_ref().map(|_| Vec::new());
     Ok(Memory {
         id: u64_from_i64(row.fact_id)?,
         subject: row.subject,
@@ -408,7 +419,7 @@ fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
         valid_from: stored_position(&row.valid_from)?,
         valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
         previous: row.previous.map(u64_from_i64).transpose()?,
-        earlier,
+        earlier: None,
     })
 }
 
@@ -416,6 +427,53 @@ fn collect_query<T>(
     rows: impl Iterator<Item = rusqlite::Result<T>>,
 ) -> Result<Vec<T>, PalaceError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(map)
+}
+
+fn attach_earlier(
+    conn: &Connection,
+    request: &RecallRequest,
+    memories: &mut [Memory],
+) -> Result<(), PalaceError> {
+    let mut stmt = conn.prepare(EARLIER_QUERY).map_err(map)?;
+    let at = request.at.to_bytes();
+    let rows = stmt
+        .query_map(
+            params![request.world, request.observer, request.subject, at],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Option<Vec<u8>>>(4)?,
+                ))
+            },
+        )
+        .map_err(map)?;
+    let mut groups: HashMap<String, Vec<Fact>> = HashMap::new();
+    for row in rows {
+        let (fact_id, key, payload, valid_from, valid_to) = row.map_err(map)?;
+        let fact = Fact {
+            id: u64_from_i64(fact_id)?,
+            key: Some(key.clone()),
+            payload,
+            valid_from: stored_position(&valid_from)?,
+            valid_to: valid_to.as_deref().map(stored_position).transpose()?,
+        };
+        groups.entry(key).or_default().push(fact);
+    }
+    for memory in memories {
+        let earlier = match memory.key.as_deref() {
+            None => Vec::new(),
+            Some(key) => earlier_for(
+                groups.get(key).map(Vec::as_slice).unwrap_or(&[]),
+                &memory.valid_from,
+                &request.at,
+            ),
+        };
+        memory.earlier = Some(earlier);
+    }
+    Ok(())
 }
 
 fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -442,10 +500,14 @@ fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult,
                 },
             )
             .map_err(map)?;
-        collect_query(rows)?
+        let mut memories = collect_query(rows)?
             .into_iter()
             .map(memory_from_fact)
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, _>>()?;
+        if request.with_previous {
+            attach_earlier(conn, request, &mut memories)?;
+        }
+        memories
     };
     Ok(RecallResult {
         world: request.world.clone(),
