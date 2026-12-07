@@ -87,17 +87,17 @@ Automated scenario names (qa-plan.md, all automated, none user-facing):
 | S12 | `sqlite::schema::facts_slot_start_is_unique_for_keyed_starts_only` |
 | S13 | `conformance::cases::keyed_assert_closes_held_and_abuts_later::<H>` (unkeyed overlap); existing `conformance::cases::recall_returns_exact_payload_and_unkeyed_fields::<H>` |
 
-`<H>` is the generic `Harness` parameter from `conformance/cases.rs`, instantiated as `Sqlite` in `conformance/sqlite.rs` via `conformance_suite!`. Cases in `cases.rs` see only `palace::*` and `Harness`. Schema tests stay in `schema.rs` because they read `sqlite_master` and `meta`. S5's two SQLite guards are unit tests in `sqlite/mod.rs`: one reads `PRAGMA busy_timeout` on the handle's own connection, and one opens a second `rusqlite` connection. `tests/conformance/sqlite.rs` cannot name `rusqlite` (it is not a dev-dependency, and the crate does not re-export it). The shared S5–S7 bodies stay in `cases.rs` so Postgres can run them later. The behavioral guard may miss contention; `busy_timeout_is_at_least_5000` is the deterministic guard.
+`<H>` is the generic `Harness` parameter from `conformance/cases.rs`, instantiated as `Sqlite` in `conformance/sqlite.rs` via `conformance_suite!`. Cases in `cases.rs` see only `palace::*` and `Harness`. Schema tests stay in `schema.rs` because they read `sqlite_master` and `meta`. S5's two SQLite guards are unit tests in `sqlite/mod.rs`: one reads `PRAGMA busy_timeout` on the `SqliteBackend` connection that `open` installs, and one opens a second `rusqlite` connection. `tests/conformance/sqlite.rs` cannot name `rusqlite` (it is not a dev-dependency, and the crate does not re-export it). The shared S5–S7 bodies stay in `cases.rs` so Postgres can run them later. The behavioral guard may miss contention; `busy_timeout_is_at_least_5000` is the deterministic guard.
 
 ## Waves
 
-Wave 1 is Task 1 alone. It writes every automated test named above. Conformance cases use the public API. Schema tests use the helpers that already exist. The two S5 SQLite guards are new functions in `sqlite/mod.rs`'s existing `tests` module. The only production-file edit they need is a `#[cfg(test)]` probe so that module can read the handle's connection; they change no store behavior. `README.md` is not a task: architecture.md says F3 does not change it, and the F2 doctest is not an F3 scenario.
+Wave 1 is Task 1 alone. It writes every automated test named above. Conformance cases use the public API. Schema tests use the helpers that already exist. The two S5 SQLite guards are new functions in `sqlite/mod.rs`'s existing `tests` module. The timeout guard calls the `SqliteBackend` constructor that `open` uses; it does not edit `palace.rs` and it changes no store behavior. `README.md` is not a task: architecture.md says F3 does not change it, and the F2 doctest is not an F3 scenario.
 
 Wave 2 is Task 2 and Task 3 together. They do not depend on each other. Task 2 edits only `crates/palace/src/sqlite/schema.rs` (version 2, `facts_slot_start`, and the schema-too-new literal). Task 3 adds `crates/palace/src/slot.rs` and one `mod slot` line in `crates/palace/src/lib.rs`. The planner is pure Rust and does not open SQLite. The migration runner does not call the planner.
 
 Wave 3 is Task 4 alone. It edits the production path in `crates/palace/src/sqlite/mod.rs`, after both wave-2 tasks. Keyed assert and the read-time `previous` subquery share that file, so they are one task: a second task in this wave would touch `sqlite/mod.rs` again. Task 1 has already added `busy_timeout_is_at_least_5000` and `assert_succeeds_after_held_immediate_lock` to that file; Task 4 leaves those tests' assertions as written. `sqlite/mod.rs` and `schema.rs` are never in the same wave.
 
-No task edits `model.rs`, `error.rs`, `position.rs`, `Cargo.toml`, `README.md`, or `docs/design.md`. No task edits `palace.rs` except Task 1's `#[cfg(test)]` busy-timeout probe.
+No task edits `model.rs`, `palace.rs`, `error.rs`, `position.rs`, `Cargo.toml`, `README.md`, or `docs/design.md`.
 
 Tier is `pool` for every task. The change is library code plus tests; nothing needs a named tier.
 
@@ -106,7 +106,7 @@ Tier is `pool` for every task. The change is library code plus tests; nothing ne
 **Tier:** pool
 **Wave:** 1
 **Depends on:** none
-**Files:** crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/src/sqlite/schema.rs, crates/palace/src/sqlite/mod.rs, crates/palace/src/palace.rs
+**Files:** crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/src/sqlite/schema.rs, crates/palace/src/sqlite/mod.rs
 **Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13
 
 Add the nine case functions from architecture.md's Acceptance tests, generic over `H: Harness`, and the nine `conformance_suite!` lines in `tests/conformance/sqlite.rs` inside the existing macro, after the F2 cases. Leave `conformance_suite!(Sqlite)` as the only instantiation. Do not add a `Harness` method. `open` is already the second handle.
@@ -127,10 +127,12 @@ S5–S7 check outcomes of two successful asserts. They pass if the two calls mer
 
 S5 also adds two tests in the existing `#[cfg(test)] mod tests` of `crates/palace/src/sqlite/mod.rs`. Do not put either in `tests/conformance/sqlite.rs`. Both pass on the current F2 code. They are regression guards, not a new lock. Task 4 keeps them passing, because Task 4 edits this file's write path. Do not change `busy_timeout` to make them pass.
 
-`sqlite::tests::busy_timeout_is_at_least_5000` is the deterministic guard. It pins the setting that makes a writer wait:
+`sqlite::tests::busy_timeout_is_at_least_5000` is the deterministic guard. It pins the setting that makes a writer wait. It stays inside `sqlite/mod.rs` and does not edit `palace.rs`.
 
-- Open a temp file with `Palace::open_sqlite`.
-- Read `PRAGMA busy_timeout` on that handle's own connection. The test module sits inside `sqlite/mod.rs`, next to `SqliteBackend`'s `Mutex<Connection>`. `Palace.backend` is private to `palace.rs`, so add a `#[cfg(test)]` method on `Backend` and a matching `#[cfg(test)]` forwarder on `Palace` that runs the pragma on `SqliteBackend`'s mutex. That probe is not a public item and it does not change `open`. Do not read the pragma on a second connection: a new connection has its own timeout and would not show what this handle was given.
+`pub(crate) fn open` returns `Result<Palace, PalaceError>`. It sets `PRAGMA busy_timeout = 5000` on a `Connection`, migrates, then returns `Palace::from_backend(Box::new(SqliteBackend(Mutex::new(conn))))`. After that wrap, the mutex is not reachable: `Palace.backend` is private to `palace.rs`. `Palace::open_sqlite` only forwards to `sqlite::open` (`palace.rs` lines 26–29), so the connection setup to test is the `SqliteBackend` that `open` builds.
+
+- Move that body into a private function in `sqlite/mod.rs` that returns `Result<SqliteBackend, PalaceError>`. `open` becomes that call plus `Palace::from_backend`. Same `Connection::open`, same pragma, same migrate-and-commit. No store behavior changes.
+- The test calls that function on a temp path, locks the returned backend's `Mutex<Connection>` (`SqliteBackend::lock`), and runs `PRAGMA busy_timeout` on it. Do not call `Palace::open_sqlite` for this read, and do not open a second connection: a new connection has its own timeout.
 - Assert the value is ≥ 5000.
 
 `sqlite::tests::assert_succeeds_after_held_immediate_lock` is the behavioral guard. It has no negative timing assertion. A check that the call "has not returned yet" is vacuous when the worker has not been scheduled, and a fixed sleep that requires the call still to be blocked is flaky on a loaded runner. Do not set an atomic `started`/`finished`, and do not assert that the call is still in flight.
@@ -225,7 +227,7 @@ Give the outer `facts` scan the alias `f` that this expression uses. `memory_fro
 
 Do not change the assertions in `current_state_recall_uses_facts_lookup_index`. The outer plan must still name `facts_lookup`, the statement must still read `facts`, and it must still not read `log`. Those 1,000 facts are unkeyed.
 
-`busy_timeout_is_at_least_5000` and `assert_succeeds_after_held_immediate_lock` already pass on F2. Task 4 keeps both S5 guards green after the write path changes. Leave their assertions, the unkeyed assert, and `PRAGMA busy_timeout = 5000` unchanged. The handle's own connection must still report a busy timeout ≥ 5000. The behavioral test must still return `Ok` after the holder commits; do not add an assertion that the call was still blocked during the sleep. That test may still miss contention.
+`busy_timeout_is_at_least_5000` and `assert_succeeds_after_held_immediate_lock` already pass on F2. Task 4 keeps both S5 guards green after the write path changes. Leave their assertions, the unkeyed assert, and `PRAGMA busy_timeout = 5000` unchanged. The `SqliteBackend` that `open` wraps must still report a busy timeout ≥ 5000 when the test locks its mutex. The behavioral test must still return `Ok` after the holder commits; do not add an assertion that the call was still blocked during the sleep. That test may still miss contention.
 
 Keep every Task 1 test and assertion unchanged. Do not touch `schema.rs`, `slot.rs`, `lib.rs`, `palace.rs`, `cases.rs`, or `sqlite.rs`.
 
