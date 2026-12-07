@@ -8,7 +8,9 @@ The project is at an early stage. F1 provides the Rust workspace and the `Positi
 
 F2 provides a SQLite store. `Palace::open_sqlite` creates the design's `log`, `facts`, `worlds`, and `meta` tables and applies forward-only schema migrations. The store implements `assert` for unkeyed memories, `recall`, `recall_all`, and `history`; a conformance suite under `crates/palace/tests/conformance` defines the behaviour later backends will share. The root [README](../README.md) has a runnable example.
 
-Still planned: keyed replacement and `previous` (F3), `invalidate` and earlier memories (F4), `revert`, `as_of_seq` replay and the replay and reproducibility tests (F5), and the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
+F3 adds keyed replacement. A keyed `assert` closes the range held at its start and ends the new range at the next later start, including when inserting before an existing fact. An equal keyed start returns `duplicate_start` without advancing the log. Current-state `recall` and `recall_all` set `previous` to the nearest earlier start in the same slot. Two handles can write to one world concurrently; successful asserts receive contiguous sequence numbers and fact ids matching those sequences. SQLite schema version 2 adds a partial unique index for keyed slot starts.
+
+Still planned: `invalidate` and earlier memories (F4), `revert`, `as_of_seq` replay and the replay and reproducibility tests (F5), and the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
 
 ## Build and test
 
