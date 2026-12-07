@@ -18,8 +18,19 @@ pub(crate) fn plan_invalidate(
     target: Option<&HeldRange>,
     at: &Position,
 ) -> Result<(), PalaceError> {
-    let _ = (target, at);
-    todo!()
+    let Some(range) = target else {
+        return Err(PalaceError::FactNotFound);
+    };
+    let held = range.valid_from < *at
+        && match &range.valid_to {
+            None => true,
+            Some(valid_to) => at < valid_to,
+        };
+    if held {
+        Ok(())
+    } else {
+        Err(PalaceError::InvalidateOutOfRange)
+    }
 }
 
 #[cfg(test)]
