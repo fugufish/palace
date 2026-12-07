@@ -1,7 +1,7 @@
 use crate::error::PalaceError;
 
 /// Schema version this library opens and writes.
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Statements that create the version-1 tables and indexes.
 const MIGRATION_1: &str = r#"
@@ -49,8 +49,15 @@ CREATE TABLE meta (
 );
 "#;
 
+/// Statements that add the version-2 unique partial index on keyed slot starts.
+const MIGRATION_2: &str = r#"
+CREATE UNIQUE INDEX facts_slot_start
+  ON facts (world, timeline, observer, subject, key, valid_from)
+  WHERE key IS NOT NULL;
+"#;
+
 /// Forward-only migrations as `(version, statements)` pairs, applied in order.
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2)];
 
 /// Creates the schema on a fresh database, or checks `meta.schema_version` on an existing one.
 ///
@@ -275,8 +282,9 @@ fn newer_schema_version_is_rejected() {
 
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
+        let stored = CURRENT_SCHEMA_VERSION + 1;
         let updated = conn
-            .execute("UPDATE meta SET schema_version = 2", [])
+            .execute("UPDATE meta SET schema_version = ?1", [stored])
             .unwrap();
         assert_eq!(updated, 1);
     }
@@ -289,7 +297,7 @@ fn newer_schema_version_is_rejected() {
     assert_eq!(error.code(), "schema_too_new");
 
     let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(schema_version(&conn), 2);
+    assert_eq!(schema_version(&conn), CURRENT_SCHEMA_VERSION + 1);
 
     let mut log_stmt = conn
         .prepare(
