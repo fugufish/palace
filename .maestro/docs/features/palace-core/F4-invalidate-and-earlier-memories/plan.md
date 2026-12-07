@@ -1,5 +1,5 @@
 # Plan: Invalidate and earlier memories
-**Status:** Draft
+**Status:** Approved
 **Feature:** F4 Invalidate and earlier memories (#8)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 
