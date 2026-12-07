@@ -95,7 +95,7 @@ const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_2: &str = r#"
 CREATE UNIQUE INDEX facts_slot_start
-  ON facts (world, observer, subject, key, valid_from)
+  ON facts (world, timeline, observer, subject, key, valid_from)
   WHERE key IS NOT NULL;
 "#;
 
@@ -104,13 +104,14 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2)];
 
 `open_or_migrate` is unchanged. A fresh file runs both statements and inserts `schema_version` 2. A file at version 1 runs `MIGRATION_2` only and updates `meta.schema_version` to 2. The row contents of `log`, `facts`, and `worlds` stay as they were. A file already at 2 runs no migration statements. A file above 2 still returns `SchemaTooNew` and writes nothing. `CREATE INDEX` runs inside the same `BEGIN IMMEDIATE` as the rest of open, so a failure rolls back and leaves `schema_version` at 1.
 
-The index is a backstop for Q7's equal-start rule and the lookup index for the slot load and the previous subquery. It does not encode range overlap: two different `valid_from` values in one slot are allowed, and `plan_keyed_assert` is what keeps those ranges from overlapping. Unkeyed rows have `key` NULL, fail the `WHERE` clause, and stay out of the index, so F2's overlapping unkeyed facts remain legal. `timeline` is not part of the index. Every write in this version uses `main`, and branching timelines are out of scope. The slot load and the subquery still filter `timeline = 'main'`, matching every other facts query.
+The index is a backstop for Q7's equal-start rule and the lookup index for the slot load and the previous subquery. It does not encode range overlap: two different `valid_from` values in one slot are allowed, and `plan_keyed_assert` is what keeps those ranges from overlapping. Unkeyed rows have `key` NULL, fail the `WHERE` clause, and stay out of the index, so F2's overlapping unkeyed facts remain legal. Column order follows `facts_lookup`: `world`, `timeline`, `observer`, `subject`, then the slot key and `valid_from`. `timeline` is in the index so a later branching-timeline feature can write a second timeline without another schema bump to widen this index. v1 still writes only `main`. The same keyed start on two timelines is two different index keys. The slot load and the subquery still filter `timeline = 'main'`, matching every other facts query.
 
 `map` stays "any `rusqlite::Error` is `StoreUnavailable`". A unique-index violation therefore rolls back as `StoreUnavailable`. The host-facing `duplicate_start` comes only from `plan_keyed_assert`, which runs before the insert. A primary-key conflict on `(world, seq)` is the same SQLite constraint class and must stay `StoreUnavailable`.
 
 F2's unit test `newer_schema_version_is_rejected` writes the literal `schema_version = 2` and expects `SchemaTooNew` (`schema.rs`, lines 209–224). After this bump, 2 is the current version. The test must write `CURRENT_SCHEMA_VERSION + 1` and expect that stored value to remain after the rejected open. The criterion is unchanged: a version greater than the library's is rejected and the rows stay. `reopen_leaves_schema_version_unchanged` and `creates_tables_on_first_open` compare against `CURRENT_SCHEMA_VERSION` and the four table names; they keep passing on version 2.
 
 Rejected: creating the index on every open with `CREATE UNIQUE INDEX IF NOT EXISTS` and leaving `schema_version` at 1. F2's equal-version open runs no further statements. A side path would be a second schema mechanism beside `MIGRATIONS`.
+Rejected: leaving `timeline` out of `facts_slot_start`. Branching timelines are out of scope for v1, but the column already exists on `facts` and is the second column of `facts_lookup`. Omitting it would make two timelines share one keyed start and would force a second schema bump when branching arrives.
 Rejected: a non-unique index that only speeds lookup. Q7 forbids two keyed starts at one position. The unique index is what stops a missed pre-check from committing that pair. The Rust plan remains the path that returns `duplicate_start`.
 Rejected: rebuilding `facts` during migration 2. F2 keyed rows were stored without replacement. The library is unpublished, and this feature does not rewrite existing payloads or ranges. New asserts use the plan. A version-1 file whose keyed slot already has duplicate `valid_from` values fails `CREATE UNIQUE INDEX`; open returns `StoreUnavailable` and the rolled-back transaction leaves version 1 and the rows in place. A version-1 file whose keyed facts overlap on different starts (both `valid_to` NULL) migrates with those rows unchanged. A later assert in that slot returns `StoreUnavailable` and writes nothing only when more than one of those facts is held at the new `at`. An assert that finds a single held fact follows the plan. Conformance builds fresh files, which never hit either case.
 
@@ -177,7 +178,7 @@ Index:
 
 ```sql
 CREATE UNIQUE INDEX facts_slot_start
-  ON facts (world, observer, subject, key, valid_from)
+  ON facts (world, timeline, observer, subject, key, valid_from)
   WHERE key IS NOT NULL;
 ```
 
@@ -227,7 +228,6 @@ A committed keyed assert is one transaction: log row, fact row, optional close, 
 - `newer_schema_version_is_rejected` hardcodes version 2. Shipping the bump without retargeting that literal makes `cargo test` fail for a reason that is not a product regression. The acceptance table includes the retarget.
 - The previous subquery adds a correlated scan to the statement `current_state_recall_uses_facts_lookup_index` explains. The outer plan must still name `facts_lookup`. The subquery should name `facts_slot_start` once keyed rows exist. The test's 1,000 facts are unkeyed, so they are absent from the partial index; the assertion is on the whole plan text containing `facts_lookup`, containing `facts`, and not containing `log`. If a SQLite planner change drops `facts_lookup` from that text, the fix is the outer query shape, not a weakening of the F2 criterion.
 - `busy_timeout` of 5 seconds is the whole allowance for the other writer, including a stalled CI host. A timeout fails the concurrent case with `StoreUnavailable`. That failure is visible. This feature does not lengthen the pragma.
-- `facts_slot_start` omits `timeline`. A later branching-timeline feature must widen the index and the slot load together. v1 writes only `main`.
 - F2's architecture said the next schema bump was not expected in F3–F5 because those features added rows. F3 bumps anyway, because the index is schema. F4 and F5 are still expected to add operations over these tables without a further bump: `previous` is not stored, and invalidate writes the existing `valid_to` column. F5's replay must call `plan_keyed_assert` rather than a second copy of the rule, or the property test's "facts equals replay" check will drift.
 - The gap sentence in the design (previous survives a hole in the slot) is not constructible with assert alone. F3 tests nearest-`valid_from` on abutting facts and implements the subquery without a `valid_to` predicate. F4's invalidate case is the first end-to-end gap.
 
@@ -305,4 +305,4 @@ F4 adds `invalidate` and `with_previous` / `earlier`. `previous` on an ordinary 
 
 F5's replay rebuilds `facts` by applying active log entries in `seq` order. For each active keyed assert it calls `plan_keyed_assert` on the slot as of the earlier entries. A rejected `duplicate_start` has no log row, so replay never sees it. `as_of_seq` is still F5's request field, not F3's. The property test's "every facts row equals that replay" check is only sound if replay and `insert_assert` share this function.
 
-F6 implements `Backend` for Postgres and registers the same `cases` functions, including the threaded ones. Postgres serializes a world with `SELECT ... FOR UPDATE`, not with SQLite's file lock. The case bodies stay free of SQLite types. F6's migration list needs a unique partial index on `(world, observer, subject, key, valid_from) WHERE key IS NOT NULL`, in Postgres syntax. That translation is F6's work. The column list and the `WHERE` clause are the contract this feature fixes.
+F6 implements `Backend` for Postgres and registers the same `cases` functions, including the threaded ones. Postgres serializes a world with `SELECT ... FOR UPDATE`, not with SQLite's file lock. The case bodies stay free of SQLite types. F6's migration list needs a unique partial index on `(world, timeline, observer, subject, key, valid_from) WHERE key IS NOT NULL`, in Postgres syntax. That translation is F6's work. The column list and the `WHERE` clause are the contract this feature fixes.
