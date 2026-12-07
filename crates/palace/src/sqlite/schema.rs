@@ -55,12 +55,51 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
 /// Creates the schema on a fresh database, or checks `meta.schema_version` on an existing one.
 ///
 /// A missing `meta` table is a fresh file: every migration in [`MIGRATIONS`] runs, then
-/// `schema_version` is inserted. An equal version leaves the database unchanged. A stored
-/// version greater than [`CURRENT_SCHEMA_VERSION`] returns [`PalaceError::SchemaTooNew`] and
-/// writes nothing.
+/// `schema_version` is inserted at the last applied version. An equal version leaves the
+/// database unchanged. A lower version runs each later migration in order, then updates
+/// `schema_version`. A stored version greater than [`CURRENT_SCHEMA_VERSION`] returns
+/// [`PalaceError::SchemaTooNew`] and writes nothing.
 pub(crate) fn open_or_migrate(conn: &rusqlite::Connection) -> Result<(), PalaceError> {
-    let _ = (conn, MIGRATIONS, CURRENT_SCHEMA_VERSION);
-    todo!()
+    let meta_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| PalaceError::StoreUnavailable)?;
+    if meta_count == 0 {
+        let mut version = CURRENT_SCHEMA_VERSION;
+        for &(migration_version, statements) in MIGRATIONS {
+            conn.execute_batch(statements)
+                .map_err(|_| PalaceError::StoreUnavailable)?;
+            version = migration_version;
+        }
+        conn.execute("INSERT INTO meta (schema_version) VALUES (?1)", [version])
+            .map_err(|_| PalaceError::StoreUnavailable)?;
+        return Ok(());
+    }
+
+    let stored: i64 = conn
+        .query_row("SELECT schema_version FROM meta", [], |row| row.get(0))
+        .map_err(|_| PalaceError::StoreUnavailable)?;
+    if stored == CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    if stored > CURRENT_SCHEMA_VERSION {
+        return Err(PalaceError::SchemaTooNew);
+    }
+
+    let mut version = stored;
+    for &(migration_version, statements) in MIGRATIONS {
+        if migration_version > stored {
+            conn.execute_batch(statements)
+                .map_err(|_| PalaceError::StoreUnavailable)?;
+            version = migration_version;
+        }
+    }
+    conn.execute("UPDATE meta SET schema_version = ?1", [version])
+        .map_err(|_| PalaceError::StoreUnavailable)?;
+    Ok(())
 }
 
 #[cfg(test)]
