@@ -77,25 +77,25 @@ Automated scenario names (qa-plan.md, all automated, none user-facing):
 | S2 | `conformance::cases::keyed_assert_before_only_fact::<H>` |
 | S3 | `conformance::cases::keyed_duplicate_start_leaves_log_unchanged::<H>` |
 | S4 | `conformance::cases::keyed_recall_previous_is_nearest_earlier_start::<H>` |
-| S5 | `conformance::cases::concurrent_asserts_both_succeed::<H>` |
+| S5 | `conformance::cases::concurrent_asserts_both_succeed::<H>`; `sqlite::tests::assert_waits_while_immediate_lock_is_held` |
 | S6 | `conformance::cases::concurrent_asserts_seqs_are_contiguous::<H>` |
 | S7 | `conformance::cases::concurrent_asserts_fact_id_equals_seq::<H>` |
 | S8 | `cargo test` (F2 and F3 SQLite conformance suite instantiated for `Sqlite`) |
 | S9 | `conformance::cases::keyed_replacement_follows_position_order::<H>` |
 | S10 | `conformance::cases::concurrent_same_slot_start_returns_duplicate_start::<H>` |
-| S11 | `sqlite::schema::slot_index_exists_on_fresh_open`; `sqlite::schema::upgrades_version_1_store_adding_slot_index` |
+| S11 | `sqlite::schema::slot_index_exists_on_fresh_open`; `sqlite::schema::upgrades_version_1_store_adding_slot_index`; `sqlite::schema::open_sqlite_rejects_version_1_duplicate_keyed_starts` |
 | S12 | `sqlite::schema::facts_slot_start_is_unique_for_keyed_starts_only` |
 | S13 | `conformance::cases::keyed_assert_closes_held_and_abuts_later::<H>` (unkeyed overlap); existing `conformance::cases::recall_returns_exact_payload_and_unkeyed_fields::<H>` |
 
-`<H>` is the generic `Harness` parameter from `conformance/cases.rs`, instantiated as `Sqlite` in `conformance/sqlite.rs` via `conformance_suite!`. Cases in `cases.rs` see only `palace::*` and `Harness`. Schema tests stay in `schema.rs` because they read `sqlite_master` and `meta`.
+`<H>` is the generic `Harness` parameter from `conformance/cases.rs`, instantiated as `Sqlite` in `conformance/sqlite.rs` via `conformance_suite!`. Cases in `cases.rs` see only `palace::*` and `Harness`. Schema tests stay in `schema.rs` because they read `sqlite_master` and `meta`. S5's lock-wait test is a unit test in `sqlite/mod.rs`: it opens a second `rusqlite` connection, and `tests/conformance/sqlite.rs` cannot name `rusqlite` (it is not a dev-dependency, and the crate does not re-export it). The shared S5–S7 bodies stay in `cases.rs` so Postgres can run them later.
 
 ## Waves
 
-Wave 1 is Task 1 alone. It writes every automated test named above, against the public API and the schema helpers that already exist. It adds no production behavior. `README.md` is not a task: architecture.md says F3 does not change it, and the F2 doctest is not an F3 scenario.
+Wave 1 is Task 1 alone. It writes every automated test named above. Conformance cases use the public API. Schema tests use the helpers that already exist. The S5 lock-wait test is one new function in `sqlite/mod.rs`'s existing `tests` module and changes no production code. `README.md` is not a task: architecture.md says F3 does not change it, and the F2 doctest is not an F3 scenario.
 
 Wave 2 is Task 2 and Task 3 together. They do not depend on each other. Task 2 edits only `crates/palace/src/sqlite/schema.rs` (version 2, `facts_slot_start`, and the schema-too-new literal). Task 3 adds `crates/palace/src/slot.rs` and one `mod slot` line in `crates/palace/src/lib.rs`. The planner is pure Rust and does not open SQLite. The migration runner does not call the planner.
 
-Wave 3 is Task 4 alone. It edits only `crates/palace/src/sqlite/mod.rs`, after both wave-2 tasks. Keyed assert and the read-time `previous` subquery share that file, so they are one task: a second task in this wave would touch `sqlite/mod.rs` again. `sqlite/mod.rs` and `schema.rs` are never in the same wave.
+Wave 3 is Task 4 alone. It edits the production path in `crates/palace/src/sqlite/mod.rs`, after both wave-2 tasks. Keyed assert and the read-time `previous` subquery share that file, so they are one task: a second task in this wave would touch `sqlite/mod.rs` again. Task 1 has already added `assert_waits_while_immediate_lock_is_held` to that file; Task 4 leaves that test's assertions as written. `sqlite/mod.rs` and `schema.rs` are never in the same wave.
 
 No task edits `model.rs`, `palace.rs`, `error.rs`, `position.rs`, `Cargo.toml`, `README.md`, or `docs/design.md`.
 
@@ -106,7 +106,7 @@ Tier is `pool` for every task. The change is library code plus tests; nothing ne
 **Tier:** pool
 **Wave:** 1
 **Depends on:** none
-**Files:** crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/src/sqlite/schema.rs
+**Files:** crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/src/sqlite/schema.rs, crates/palace/src/sqlite/mod.rs
 **Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13
 
 Add the nine case functions from architecture.md's Acceptance tests, generic over `H: Harness`, and the nine `conformance_suite!` lines in `tests/conformance/sqlite.rs` inside the existing macro, after the F2 cases. Leave `conformance_suite!(Sqlite)` as the only instantiation. Do not add a `Harness` method. `open` is already the second handle.
@@ -123,15 +123,26 @@ Case inputs, all in world `wheel-of-time`, observer `rand`, subject `moiraine`, 
 - S5, S6, and S7 share one helper. It opens two handles (`Harness::open` twice), moves each `Palace` onto its own thread, and joins both results. Each handle asserts once at `[1]` with keys `trust` and `oath` and distinct payloads. The `TempDir` stays on the test thread. Assert outcome sets, not which thread wins. S5: both succeed and recall returns both payloads. S6: sorted seqs are `[1, 2]` and history seqs are `[1, 2]`. S7: each `AssertResult` has `fact_id == seq`, and recall's memory ids are that set.
 - S10 uses a second helper with key `trust` and position `[1]` on both handles. Exactly one call returns `Ok`, the other returns `DuplicateStart`, `as_of_seq` is 1, and one fact is stored.
 
-S5–S7 describe the wait F2 already implements (`busy_timeout` 5000 and `BEGIN IMMEDIATE`) for two different keys. Those three tests are expected to pass as soon as they compile. If one fails, the test is wrong (one shared `Palace`, or an assertion on which thread won). Do not add lock code in this task.
+S5–S7 check outcomes of two successful asserts. They pass if the two calls merely run one after the other, so they do not prove that one writer waited on the other's lock. Those three tests are still expected to pass as soon as they compile, because F2 already has `busy_timeout` 5000 and `BEGIN IMMEDIATE` for two different keys. If one fails, the test is wrong (one shared `Palace`, or an assertion on which thread won). Do not add production lock code in this task.
 
-In `schema.rs`, add three tests. Do not change `creates_tables_on_first_open`, `reopen_leaves_schema_version_unchanged`, or `newer_schema_version_is_rejected` in this task (that last test still writes the literal `2`).
+S5 also adds `sqlite::tests::assert_waits_while_immediate_lock_is_held` in the existing `#[cfg(test)] mod tests` of `crates/palace/src/sqlite/mod.rs`. Do not put it in `tests/conformance/sqlite.rs`.
+
+- Open a temp file with `Palace::open_sqlite` and keep that handle. Open a second `rusqlite::Connection` on the same path, run `BEGIN IMMEDIATE`, and leave that transaction open. Do not set a journal mode.
+- On another thread, set an atomic `started` immediately before one unkeyed `palace.assert`, and set `finished` only after that call returns. Unkeyed, so the test does not depend on keyed replacement.
+- The main thread waits until `started`, then waits long enough that an unblocked assert would have returned (a few hundred milliseconds), and asserts `finished` is still false while the raw transaction is open. That is the wait S5–S7 do not show.
+- Commit the raw transaction. The time from `started` to that commit stays well under 5 seconds.
+- Join the thread. The assert returns `Ok`, and recall shows the new fact.
+
+This passes on the current F2 code. It is a regression guard, not a new lock. Task 4 is the later task that must keep it passing, because Task 4 edits this file's write path. If the test fails in Task 1, the test is wrong (same connection, no `BEGIN IMMEDIATE`, or the "not finished" check races thread start). Do not change `busy_timeout` to make it pass.
+
+In `schema.rs`, add four tests. Do not change `creates_tables_on_first_open`, `reopen_leaves_schema_version_unchanged`, or `newer_schema_version_is_rejected` in this task (that last test still writes the literal `2`).
 
 - S11 `slot_index_exists_on_fresh_open`: `open_or_migrate` on a fresh connection, then `schema_version` is 2 and `sqlite_master` contains an index named `facts_slot_start`.
 - S11 `upgrades_version_1_store_adding_slot_index`: execute `MIGRATION_1` only, insert `schema_version` 1 and one fact row, call `open_or_migrate`, and check version 2, the index name in `sqlite_master`, and that fact row unchanged. Do not reach version 1 by calling `Palace::open_sqlite`.
+- S11 `open_sqlite_rejects_version_1_duplicate_keyed_starts`: build the file without `Palace::open_sqlite` and without `open_or_migrate`. Execute `MIGRATION_1` only, insert `schema_version` 1, and insert two `facts` rows with the same `(world, timeline, observer, subject, key, valid_from)`, a non-null `key`, and different `fact_id`s. Snapshot `meta` and those two rows. Call `Palace::open_sqlite`. Expect `Err(PalaceError::StoreUnavailable)`. Afterwards `schema_version` is still 1, both fact rows are unchanged, and `sqlite_master` has no index named `facts_slot_start`. This fails today: stored version 1 equals `CURRENT_SCHEMA_VERSION`, so open applies nothing and returns `Ok`. Task 2 makes it pass. `MIGRATION_2`'s unique index fails inside `open`'s existing `BEGIN IMMEDIATE`, `open_or_migrate` returns before it updates `meta`, and `end_tx` rolls that transaction back. The test is the rollback guarantee; `upgrades_version_1_store_adding_slot_index` only calls `open_or_migrate` on a file that can migrate.
 - S12 `facts_slot_start_is_unique_for_keyed_starts_only`: after a migrated open, raw inserts. A second keyed row with the same `(world, timeline, observer, subject, key, valid_from)` fails. Two keyed rows in one slot with different `valid_from` values succeed. Two unkeyed rows (`key` NULL) at the same `valid_from` succeed.
 
-Done when `cargo test` at the repository root compiles and every new test runs. S5, S6, S7, and the existing F2 tests pass, including `recall_returns_exact_payload_and_unkeyed_fields` (S13's existing half). S1, S2, S3, S4, S9, S10, S11, and S12 fail on assertions, because replacement, `previous`, and the index are not implemented. Exit status is non-zero (S8). Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
+Done when `cargo test` at the repository root compiles and every new test runs. S5 (both the conformance case and `assert_waits_while_immediate_lock_is_held`), S6, S7, and the existing F2 tests pass, including `recall_returns_exact_payload_and_unkeyed_fields` (S13's existing half). S1, S2, S3, S4, S9, S10, S11, and S12 fail on assertions, because replacement, `previous`, and the index are not implemented. Exit status is non-zero (S8). Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
 
 ### Task 2. Add schema version 2 and the slot-start index
 **Role:** dev
@@ -147,7 +158,7 @@ In `newer_schema_version_is_rejected`, replace the literal `2` written into `met
 
 Keep every Task 1 assertion unchanged. Do not touch `sqlite/mod.rs`, `lib.rs`, `cases.rs`, or `sqlite.rs`.
 
-Done when `slot_index_exists_on_fresh_open`, `upgrades_version_1_store_adding_slot_index`, `facts_slot_start_is_unique_for_keyed_starts_only`, `creates_tables_on_first_open`, `reopen_leaves_schema_version_unchanged`, and `newer_schema_version_is_rejected` pass under plain `cargo test` at the repository root. The keyed conformance cases still fail. Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
+Done when `slot_index_exists_on_fresh_open`, `upgrades_version_1_store_adding_slot_index`, `open_sqlite_rejects_version_1_duplicate_keyed_starts`, `facts_slot_start_is_unique_for_keyed_starts_only`, `creates_tables_on_first_open`, `reopen_leaves_schema_version_unchanged`, and `newer_schema_version_is_rejected` pass under plain `cargo test` at the repository root. The keyed conformance cases still fail. Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
 
 ### Task 3. Implement the pure keyed-assert planner
 **Role:** dev
@@ -207,6 +218,8 @@ Give the outer `facts` scan the alias `f` that this expression uses. `memory_fro
 
 Do not change the assertions in `current_state_recall_uses_facts_lookup_index`. The outer plan must still name `facts_lookup`, the statement must still read `facts`, and it must still not read `log`. Those 1,000 facts are unkeyed.
 
+`assert_waits_while_immediate_lock_is_held` already passes on F2. Task 4 is what keeps that S5 guard green after the write path changes. Leave its assertions, the unkeyed assert, and `PRAGMA busy_timeout = 5000` unchanged. The call must still be unfinished while another connection holds `BEGIN IMMEDIATE`, and it must still return `Ok` after that transaction commits inside the timeout.
+
 Keep every Task 1 test and assertion unchanged. Do not touch `schema.rs`, `slot.rs`, `lib.rs`, `cases.rs`, or `sqlite.rs`.
 
-Done when plain `cargo test` at the repository root exits 0 with no `--features` flag and without `PALACE_TEST_POSTGRES_URL` set. That is S1–S13, including the F2 suite (S8) and the unkeyed regressions (S13). S5–S7 stay green: distinct keys, two handles, contiguous seqs from 1, `fact_id == seq`.
+Done when plain `cargo test` at the repository root exits 0 with no `--features` flag and without `PALACE_TEST_POSTGRES_URL` set. That is S1–S13, including the F2 suite (S8), the unkeyed regressions (S13), and `assert_waits_while_immediate_lock_is_held`. S5–S7 stay green: distinct keys, two handles, contiguous seqs from 1, `fact_id == seq`, and the held-lock wait still blocks then succeeds.
