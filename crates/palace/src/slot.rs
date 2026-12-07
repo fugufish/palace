@@ -4,7 +4,6 @@ use crate::PalaceError;
 use crate::Position;
 
 /// One fact already stored in a keyed slot.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SlotFact {
     /// Identifier of the stored fact.
@@ -16,7 +15,6 @@ pub(crate) struct SlotFact {
 }
 
 /// What a keyed assert should write.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct KeyedAssertPlan {
     /// Fact whose `valid_to` becomes `at`. `None` when no fact is held at `at`.
@@ -26,7 +24,6 @@ pub(crate) struct KeyedAssertPlan {
 }
 
 /// Plans a keyed assert at `at` over the facts in one slot.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn plan_keyed_assert(
     slot: &[SlotFact],
     at: &Position,

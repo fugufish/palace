@@ -13,18 +13,41 @@ use crate::model::{
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
+use crate::slot::{KeyedAssertPlan, SlotFact, plan_keyed_assert};
 
 struct SqliteBackend(Mutex<Connection>);
 
 /// Current-state query executed by `recall` for one subject.
-pub(crate) const RECALL_QUERY: &str = "SELECT fact_id, key, timeline, payload, valid_from, valid_to \
-     FROM facts WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
-     AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) ORDER BY valid_from, fact_id";
+pub(crate) const RECALL_QUERY: &str = "SELECT f.fact_id, f.key, f.timeline, f.payload, f.valid_from, f.valid_to, \
+     CASE WHEN f.key IS NULL THEN NULL ELSE ( \
+       SELECT p.fact_id FROM facts AS p \
+       WHERE p.world = f.world \
+         AND p.timeline = f.timeline \
+         AND p.observer = f.observer \
+         AND p.subject = f.subject \
+         AND p.key = f.key \
+         AND p.valid_from < f.valid_from \
+       ORDER BY p.valid_from DESC \
+       LIMIT 1 \
+     ) END \
+     FROM facts AS f WHERE f.world = ? AND f.timeline = 'main' AND f.observer = ? AND f.subject = ? \
+     AND f.valid_from <= ? AND (f.valid_to IS NULL OR f.valid_to > ?) ORDER BY f.valid_from, f.fact_id";
 
-const RECALL_ALL_QUERY: &str = "SELECT fact_id, subject, key, timeline, payload, valid_from, valid_to \
-     FROM facts WHERE world = ? AND timeline = 'main' AND observer = ? \
-     AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) \
-     ORDER BY subject, valid_from, fact_id";
+const RECALL_ALL_QUERY: &str = "SELECT f.fact_id, f.subject, f.key, f.timeline, f.payload, f.valid_from, f.valid_to, \
+     CASE WHEN f.key IS NULL THEN NULL ELSE ( \
+       SELECT p.fact_id FROM facts AS p \
+       WHERE p.world = f.world \
+         AND p.timeline = f.timeline \
+         AND p.observer = f.observer \
+         AND p.subject = f.subject \
+         AND p.key = f.key \
+         AND p.valid_from < f.valid_from \
+       ORDER BY p.valid_from DESC \
+       LIMIT 1 \
+     ) END \
+     FROM facts AS f WHERE f.world = ? AND f.timeline = 'main' AND f.observer = ? \
+     AND f.valid_from <= ? AND (f.valid_to IS NULL OR f.valid_to > ?) \
+     ORDER BY f.subject, f.valid_from, f.fact_id";
 
 const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
      FROM log WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
@@ -36,7 +59,12 @@ const INSERT_LOG: &str = "INSERT INTO log (
 
 const INSERT_FACT: &str = "INSERT INTO facts (
         world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
-    ) VALUES (?1, ?2, 'main', ?3, ?4, ?5, ?6, NULL, ?7)";
+    ) VALUES (?1, ?2, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
+
+const CLOSE_FACT: &str = "UPDATE facts SET valid_to = ?1 WHERE world = ?2 AND fact_id = ?3";
+
+const LOAD_SLOT: &str = "SELECT fact_id, valid_from, valid_to FROM facts \
+     WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND subject = ?3 AND key = ?4";
 
 const UPSERT_WORLD: &str = "INSERT INTO worlds (world, head_seq) VALUES (?1, ?2)
     ON CONFLICT(world) DO UPDATE SET head_seq = excluded.head_seq";
@@ -186,6 +214,10 @@ fn recorded_at_millis() -> Result<i64, PalaceError> {
 }
 
 fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
+    let keyed = match &request.key {
+        None => None,
+        Some(key) => Some(keyed_plan(conn, request, key)?),
+    };
     let head = head_seq(conn, &request.world)?;
     let new_seq = head.checked_add(1).ok_or(PalaceError::StoreUnavailable)?;
     let recorded_at = recorded_at_millis()?;
@@ -204,6 +236,9 @@ fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertRes
         ],
     )
     .map_err(map)?;
+    let valid_to = keyed
+        .as_ref()
+        .and_then(|plan| plan.valid_to.as_ref().map(Position::to_bytes));
     conn.execute(
         INSERT_FACT,
         params![
@@ -213,14 +248,54 @@ fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertRes
             request.subject,
             request.key,
             at,
+            valid_to,
             request.payload,
         ],
     )
     .map_err(map)?;
+    if let Some(fact_id) = keyed.and_then(|plan| plan.close) {
+        let fact_id = i64::try_from(fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+        let changed = conn
+            .execute(CLOSE_FACT, params![at, request.world, fact_id])
+            .map_err(map)?;
+        if changed != 1 {
+            return Err(PalaceError::StoreUnavailable);
+        }
+    }
     conn.execute(UPSERT_WORLD, params![request.world, new_seq])
         .map_err(map)?;
     let seq = u64_from_i64(new_seq)?;
     Ok(AssertResult { fact_id: seq, seq })
+}
+
+fn keyed_plan(
+    conn: &Connection,
+    request: &AssertRequest,
+    key: &str,
+) -> Result<KeyedAssertPlan, PalaceError> {
+    let mut stmt = conn.prepare(LOAD_SLOT).map_err(map)?;
+    let rows = stmt
+        .query_map(
+            params![request.world, request.observer, request.subject, key],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            },
+        )
+        .map_err(map)?;
+    let mut slot = Vec::new();
+    for row in rows {
+        let (fact_id, valid_from, valid_to) = row.map_err(map)?;
+        slot.push(SlotFact {
+            fact_id: u64_from_i64(fact_id)?,
+            valid_from: stored_position(&valid_from)?,
+            valid_to: valid_to.as_deref().map(stored_position).transpose()?,
+        });
+    }
+    plan_keyed_assert(&slot, &request.at)
 }
 
 struct StoredFact {
@@ -231,6 +306,7 @@ struct StoredFact {
     payload: Vec<u8>,
     valid_from: Vec<u8>,
     valid_to: Option<Vec<u8>>,
+    previous: Option<i64>,
 }
 
 fn stored_position(bytes: &[u8]) -> Result<Position, PalaceError> {
@@ -246,7 +322,7 @@ fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
         payload: row.payload,
         valid_from: stored_position(&row.valid_from)?,
         valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
-        previous: None,
+        previous: row.previous.map(u64_from_i64).transpose()?,
     })
 }
 
@@ -275,6 +351,7 @@ fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult,
                         payload: row.get(3)?,
                         valid_from: row.get(4)?,
                         valid_to: row.get(5)?,
+                        previous: row.get(6)?,
                     })
                 },
             )
@@ -315,6 +392,7 @@ fn recall_all_in(
                     payload: row.get(4)?,
                     valid_from: row.get(5)?,
                     valid_to: row.get(6)?,
+                    previous: row.get(7)?,
                 })
             })
             .map_err(map)?;
