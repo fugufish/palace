@@ -1,0 +1,25 @@
+# Sign-off: F2 SQLite schema, unkeyed assert and current recall
+**Feature:** F2 SQLite schema, unkeyed assert and current recall (#6)
+**Readiness:** Unverified
+
+| Id | Scenario | Mode | User-facing | QA | User | Note |
+|---|---|---|---|---|---|---|
+| S1 | First open of an empty SQLite file creates `log`, `facts`, `worlds`, and `meta`, and records the current schema version. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S2 | Reopening an initialized store leaves its schema version and rows unchanged; observable recall, recall_all, history, and worlds-row count are identical across reopen. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S3 | Opening a store with a schema version newer than this library returns `schema_too_new` and preserves the version and existing log/facts/worlds rows. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S4 | A first unkeyed assert creates its world row and returns fact id 1 and seq 1; a second assert in that world returns seq 2. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S5 | On a world with no log entries, recall returns no memories and as_of_seq 0 without creating a worlds row. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S6 | On a world with no log entries, recall_all returns no memories and as_of_seq 0 without creating a worlds row. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S7 | On a world with no log entries, history returns no entries and as_of_seq 0 without creating a worlds row. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S8 | An assert with an empty world, observer, or subject returns `empty_argument` and does not advance/create the world's log head. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S9 | An assert with `key: Some(String::new())` returns `empty_argument` and does not create a worlds row. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S10 | Two overlapping unkeyed asserts preserve arbitrary payload bytes, including non-UTF-8 bytes; recalled memories have null key and previous, timeline `main`, and no recorded_at field. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S11 | When multiple held facts have different valid_from positions, recall orders them by valid_from and then id. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S12 | Current recall uses the half-open validity range at the requested position, omits a fact starting after that position, and reports the current log head as as_of_seq. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S13 | With 1,000 live facts, SQLite current-state recall's query plan names `facts_lookup`, reads `facts`, and does not read `log`. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S14 | recall_all returns all held subjects for an observer in subject, valid_from, then id order. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S15 | History preserves sequence order and returns seq, op, target_seq, timeline, observer, subject, key, at, payload, and recorded_at. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S16 | Conformance cases use a backend-neutral open entry point and worlds-row probe, and assert only interface-visible behavior or probe results. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S17 | Public crate items satisfy `#![deny(missing_docs)]` when built. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S18 | README demonstrates opening SQLite, asserting one memory, and recalling it; the example executes successfully as a doctest or example. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |
+| S19 | All F2 conformance cases pass against SQLite under the project test command. | automated | n | Pass |  | cargo test: 28 passed (15 unit, 12 conformance, 1 doctest), exit 0. No user-facing scenarios. |

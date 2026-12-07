@@ -6,6 +6,17 @@ fn paths() -> (PathBuf, PathBuf) {
     (package, root)
 }
 
+fn table_body<'a>(manifest: &'a str, header: &str) -> &'a str {
+    let marker = format!("\n{header}\n");
+    let start = manifest
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing {header}"))
+        + marker.len();
+    let rest = &manifest[start..];
+    let end = rest.find("\n[").unwrap_or(rest.len());
+    rest[..end].trim()
+}
+
 #[test]
 fn workspace_matches_f1_floor() {
     assert_eq!(env!("CARGO_PKG_NAME"), "palace");
@@ -15,8 +26,14 @@ fn workspace_matches_f1_floor() {
     let (package, root) = paths();
     let package_manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap();
     assert!(package_manifest.contains("edition = \"2024\""));
-    assert!(!package_manifest.contains("[dependencies]"));
-    assert!(!package_manifest.contains("[dev-dependencies]"));
+    assert_eq!(
+        table_body(&package_manifest, "[dependencies]"),
+        "rusqlite = { version = \"0.43\", optional = true, features = [\"bundled\"] }"
+    );
+    assert_eq!(
+        table_body(&package_manifest, "[dev-dependencies]"),
+        "tempfile = \"3\""
+    );
 
     let workspace_manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(workspace_manifest.contains("resolver = \"3\""));
@@ -34,9 +51,10 @@ fn default_features_enable_sqlite_only() {
 
     let (package, _) = paths();
     let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap();
-    for clause in ["default = [\"sqlite\"]", "sqlite = []", "postgres = []"] {
-        assert!(manifest.contains(clause), "missing {clause}");
-    }
+    assert_eq!(
+        table_body(&manifest, "[features]"),
+        "default = [\"sqlite\"]\nsqlite = [\"dep:rusqlite\"]\npostgres = []"
+    );
 }
 
 #[test]
