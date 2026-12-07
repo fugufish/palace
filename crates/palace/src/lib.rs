@@ -11,6 +11,8 @@ mod model;
 mod palace;
 /// Ordered positions in a temporal memory graph.
 pub mod position;
+/// Pure plan for a keyed assert.
+mod slot;
 /// SQLite storage.
 #[cfg(feature = "sqlite")]
 mod sqlite;
