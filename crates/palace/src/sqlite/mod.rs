@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::PalaceError;
+use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
     AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, InvalidateRequest,
     InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
@@ -57,6 +58,10 @@ const INSERT_LOG: &str = "INSERT INTO log (
         world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
     ) VALUES (?1, ?2, 'assert', NULL, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
 
+const INSERT_INVALIDATE: &str = "INSERT INTO log (
+        world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
+    ) VALUES (?1, ?2, 'invalidate', ?3, 'main', ?4, ?5, ?6, ?7, ?8, ?9)";
+
 const INSERT_FACT: &str = "INSERT INTO facts (
         world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
     ) VALUES (?1, ?2, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
@@ -65,6 +70,9 @@ const CLOSE_FACT: &str = "UPDATE facts SET valid_to = ?1 WHERE world = ?2 AND fa
 
 const LOAD_SLOT: &str = "SELECT fact_id, valid_from, valid_to FROM facts \
      WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND subject = ?3 AND key = ?4";
+
+const LOAD_FACT: &str = "SELECT valid_from, valid_to, observer, subject, key FROM facts \
+     WHERE world = ?1 AND fact_id = ?2 AND timeline = 'main'";
 
 const UPSERT_WORLD: &str = "INSERT INTO worlds (world, head_seq) VALUES (?1, ?2)
     ON CONFLICT(world) DO UPDATE SET head_seq = excluded.head_seq";
@@ -111,8 +119,9 @@ impl Backend for SqliteBackend {
     }
 
     fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
-        let _ = request;
-        todo!("invalidate")
+        require_non_empty("world", &request.world)?;
+        let mut conn = self.lock()?;
+        with_immediate(&mut conn, |tx| insert_invalidate(tx, request))
     }
 
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -271,6 +280,76 @@ fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertRes
         .map_err(map)?;
     let seq = u64_from_i64(new_seq)?;
     Ok(AssertResult { fact_id: seq, seq })
+}
+
+struct LoadedFact {
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+}
+
+fn insert_invalidate(
+    conn: &Connection,
+    request: &InvalidateRequest,
+) -> Result<InvalidateResult, PalaceError> {
+    let fact_id = i64::try_from(request.fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+    let row = conn
+        .query_row(LOAD_FACT, params![request.world, fact_id], |row| {
+            Ok(LoadedFact {
+                valid_from: row.get(0)?,
+                valid_to: row.get(1)?,
+                observer: row.get(2)?,
+                subject: row.get(3)?,
+                key: row.get(4)?,
+            })
+        })
+        .optional()
+        .map_err(map)?;
+    let range = match &row {
+        None => None,
+        Some(row) => Some(HeldRange {
+            valid_from: stored_position(&row.valid_from)?,
+            valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
+        }),
+    };
+    plan_invalidate(range.as_ref(), &request.at)?;
+    let Some(row) = row else {
+        return Err(PalaceError::FactNotFound);
+    };
+
+    let head = head_seq(conn, &request.world)?;
+    let new_seq = head.checked_add(1).ok_or(PalaceError::StoreUnavailable)?;
+    let recorded_at = recorded_at_millis()?;
+    let at = request.at.to_bytes();
+    // Empty blob, not NULL: history decodes `payload` into `Vec<u8>`.
+    let payload: Vec<u8> = Vec::new();
+    conn.execute(
+        INSERT_INVALIDATE,
+        params![
+            request.world,
+            new_seq,
+            fact_id,
+            row.observer,
+            row.subject,
+            row.key,
+            at,
+            payload,
+            recorded_at,
+        ],
+    )
+    .map_err(map)?;
+    let changed = conn
+        .execute(CLOSE_FACT, params![at, request.world, fact_id])
+        .map_err(map)?;
+    if changed != 1 {
+        return Err(PalaceError::StoreUnavailable);
+    }
+    conn.execute(UPSERT_WORLD, params![request.world, new_seq])
+        .map_err(map)?;
+    let seq = u64_from_i64(new_seq)?;
+    Ok(InvalidateResult { seq })
 }
 
 fn keyed_plan(
