@@ -115,6 +115,74 @@ fn schema_version(conn: &rusqlite::Connection) -> i64 {
         .unwrap()
 }
 
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+struct FactRow {
+    world: String,
+    fact_id: i64,
+    timeline: String,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+    payload: Vec<u8>,
+}
+
+#[cfg(test)]
+fn fact_rows(conn: &rusqlite::Connection) -> Vec<FactRow> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
+             FROM facts ORDER BY fact_id",
+        )
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok(FactRow {
+            world: row.get(0)?,
+            fact_id: row.get(1)?,
+            timeline: row.get(2)?,
+            observer: row.get(3)?,
+            subject: row.get(4)?,
+            key: row.get(5)?,
+            valid_from: row.get(6)?,
+            valid_to: row.get(7)?,
+            payload: row.get(8)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap()
+}
+
+#[cfg(test)]
+fn index_exists(conn: &rusqlite::Connection, name: &str) -> bool {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap();
+    count == 1
+}
+
+#[cfg(test)]
+fn insert_fact(
+    conn: &rusqlite::Connection,
+    fact_id: i64,
+    key: Option<&str>,
+    valid_from: &[u8],
+    payload: &[u8],
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT INTO facts (
+            world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
+         ) VALUES ('wheel-of-time', ?1, 'main', 'rand', 'moiraine', ?2, ?3, NULL, ?4)",
+        rusqlite::params![fact_id, key, valid_from, payload],
+    )
+}
+
 #[test]
 fn creates_tables_on_first_open() {
     let (_dir, path) = temp_sqlite();
@@ -336,4 +404,91 @@ fn newer_schema_version_is_rejected() {
         )
         .unwrap();
     assert_eq!(worlds_count, rows);
+}
+
+#[test]
+fn slot_index_exists_on_fresh_open() {
+    let (_dir, path) = temp_sqlite();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    open_or_migrate(&conn).unwrap();
+    assert_eq!(schema_version(&conn), 2);
+    assert!(
+        index_exists(&conn, "facts_slot_start"),
+        "sqlite_master should contain facts_slot_start"
+    );
+}
+
+#[test]
+fn upgrades_version_1_store_adding_slot_index() {
+    let (_dir, path) = temp_sqlite();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(MIGRATION_1).unwrap();
+    conn.execute("INSERT INTO meta (schema_version) VALUES (1)", [])
+        .unwrap();
+    let valid_from = crate::Position::from_slice(&[1]).to_bytes();
+    insert_fact(&conn, 1, Some("trust"), &valid_from, b"kept").unwrap();
+    let facts_before = fact_rows(&conn);
+    assert_eq!(facts_before.len(), 1);
+    assert_eq!(schema_version(&conn), 1);
+
+    open_or_migrate(&conn).unwrap();
+
+    assert_eq!(schema_version(&conn), 2);
+    assert!(
+        index_exists(&conn, "facts_slot_start"),
+        "sqlite_master should contain facts_slot_start"
+    );
+    assert_eq!(fact_rows(&conn), facts_before);
+}
+
+#[test]
+fn open_sqlite_rejects_version_1_duplicate_keyed_starts() {
+    use crate::{Palace, PalaceError, Position};
+
+    let (_dir, path) = temp_sqlite();
+    let valid_from = Position::from_slice(&[5]).to_bytes();
+    let (facts_before, version_before) = {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATION_1).unwrap();
+        conn.execute("INSERT INTO meta (schema_version) VALUES (1)", [])
+            .unwrap();
+        insert_fact(&conn, 1, Some("trust"), &valid_from, b"one").unwrap();
+        insert_fact(&conn, 2, Some("trust"), &valid_from, b"two").unwrap();
+        (fact_rows(&conn), schema_version(&conn))
+    };
+    assert_eq!(version_before, 1);
+    assert_eq!(facts_before.len(), 2);
+
+    let error = match Palace::open_sqlite(&path) {
+        Ok(_) => panic!("expected StoreUnavailable"),
+        Err(error) => error,
+    };
+    assert_eq!(error, PalaceError::StoreUnavailable);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(schema_version(&conn), 1);
+    assert_eq!(fact_rows(&conn), facts_before);
+    assert!(!index_exists(&conn, "facts_slot_start"));
+}
+
+#[test]
+fn facts_slot_start_is_unique_for_keyed_starts_only() {
+    let (_dir, path) = temp_sqlite();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    open_or_migrate(&conn).unwrap();
+
+    let at_five = crate::Position::from_slice(&[5]).to_bytes();
+    let at_nine = crate::Position::from_slice(&[9]).to_bytes();
+    insert_fact(&conn, 1, Some("trust"), &at_five, b"first").unwrap();
+    insert_fact(&conn, 2, Some("trust"), &at_nine, b"later").unwrap();
+    insert_fact(&conn, 3, None, &at_five, b"plain-a").unwrap();
+    insert_fact(&conn, 4, None, &at_five, b"plain-b").unwrap();
+
+    let duplicate = insert_fact(&conn, 5, Some("trust"), &at_five, b"second").unwrap_err();
+    match duplicate {
+        rusqlite::Error::SqliteFailure(error, _) => {
+            assert_eq!(error.code, rusqlite::ErrorCode::ConstraintViolation);
+        }
+        other => panic!("expected a constraint failure, got {other}"),
+    }
 }

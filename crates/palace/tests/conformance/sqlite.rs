@@ -70,6 +70,42 @@ macro_rules! conformance_suite {
         fn history_includes_all_fields_in_seq_order() {
             cases::history_includes_all_fields_in_seq_order::<$harness>();
         }
+        #[test]
+        fn keyed_assert_closes_held_and_abuts_later() {
+            cases::keyed_assert_closes_held_and_abuts_later::<$harness>();
+        }
+        #[test]
+        fn keyed_assert_before_only_fact() {
+            cases::keyed_assert_before_only_fact::<$harness>();
+        }
+        #[test]
+        fn keyed_duplicate_start_leaves_log_unchanged() {
+            cases::keyed_duplicate_start_leaves_log_unchanged::<$harness>();
+        }
+        #[test]
+        fn keyed_recall_previous_is_nearest_earlier_start() {
+            cases::keyed_recall_previous_is_nearest_earlier_start::<$harness>();
+        }
+        #[test]
+        fn keyed_replacement_follows_position_order() {
+            cases::keyed_replacement_follows_position_order::<$harness>();
+        }
+        #[test]
+        fn concurrent_asserts_both_succeed() {
+            cases::concurrent_asserts_both_succeed::<$harness>();
+        }
+        #[test]
+        fn concurrent_asserts_seqs_are_contiguous() {
+            cases::concurrent_asserts_seqs_are_contiguous::<$harness>();
+        }
+        #[test]
+        fn concurrent_asserts_fact_id_equals_seq() {
+            cases::concurrent_asserts_fact_id_equals_seq::<$harness>();
+        }
+        #[test]
+        fn concurrent_same_slot_start_returns_duplicate_start() {
+            cases::concurrent_same_slot_start_returns_duplicate_start::<$harness>();
+        }
     };
 }
 

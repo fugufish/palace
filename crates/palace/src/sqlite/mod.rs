@@ -48,6 +48,10 @@ fn map(_err: rusqlite::Error) -> PalaceError {
 
 /// Opens the SQLite file at `path` and returns a store handle.
 pub(crate) fn open(path: &std::path::Path) -> Result<Palace, PalaceError> {
+    Ok(Palace::from_backend(Box::new(open_backend(path)?)))
+}
+
+fn open_backend(path: &std::path::Path) -> Result<SqliteBackend, PalaceError> {
     let mut conn = Connection::open(path).map_err(map)?;
     conn.execute_batch("PRAGMA busy_timeout = 5000;")
         .map_err(map)?;
@@ -56,9 +60,7 @@ pub(crate) fn open(path: &std::path::Path) -> Result<Palace, PalaceError> {
         .map_err(map)?;
     let migrated = schema::open_or_migrate(&tx);
     end_tx(tx, migrated)?;
-    Ok(Palace::from_backend(Box::new(SqliteBackend(Mutex::new(
-        conn,
-    )))))
+    Ok(SqliteBackend(Mutex::new(conn)))
 }
 
 impl SqliteBackend {
@@ -549,5 +551,63 @@ mod tests {
         );
         assert!(plan.contains("facts"), "plan should read facts: {plan}");
         assert!(!plan.contains("log"), "plan should not read log: {plan}");
+    }
+
+    #[test]
+    fn busy_timeout_is_at_least_5000() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let backend = super::open_backend(&path).unwrap();
+        let conn = backend.lock().unwrap();
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert!(timeout >= 5000, "busy_timeout {timeout} is below 5000");
+    }
+
+    #[test]
+    fn assert_succeeds_after_held_immediate_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let palace = Palace::open_sqlite(&path).unwrap();
+        let mut holder = rusqlite::Connection::open(&path).unwrap();
+        let transaction = holder
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = palace.assert(AssertRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                subject: "moiraine".to_string(),
+                key: None,
+                at: Position::from_slice(&[1]),
+                payload: b"after-lock".to_vec(),
+            });
+            sender.send(result).expect("send assert result");
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        transaction.commit().unwrap();
+
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("assert result after the holder commits");
+        worker.join().expect("assert thread");
+        let asserted = match result {
+            Ok(value) => value,
+            Err(PalaceError::StoreUnavailable) => {
+                panic!("assert returned StoreUnavailable after the holder committed")
+            }
+            Err(error) => panic!("assert failed: {error}"),
+        };
+
+        let palace = Palace::open_sqlite(&path).unwrap();
+        let recalled = recall_at(&palace, &[1]);
+        assert_eq!(recalled.memories.len(), 1);
+        assert_eq!(recalled.memories[0].id, asserted.fact_id);
+        assert_eq!(recalled.memories[0].payload, b"after-lock");
+        assert_eq!(recalled.memories[0].valid_from, Position::from_slice(&[1]));
     }
 }
