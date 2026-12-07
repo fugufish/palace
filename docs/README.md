@@ -10,7 +10,9 @@ F2 provides a SQLite store. `Palace::open_sqlite` creates the design's `log`, `f
 
 F3 adds keyed replacement. A keyed `assert` closes the range held at its start and ends the new range at the next later start, including when inserting before an existing fact. An equal keyed start returns `duplicate_start` without advancing the log. Current-state `recall` and `recall_all` set `previous` to the nearest earlier start in the same slot. Two handles can write to one world concurrently; successful asserts receive contiguous sequence numbers and fact ids matching those sequences. SQLite schema version 2 adds a partial unique index for keyed slot starts.
 
-Still planned: `invalidate` and earlier memories (F4), `revert`, `as_of_seq` replay and the replay and reproducibility tests (F5), and the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
+F4 adds `Palace::invalidate`, which ends a fact's held range at a position and appends an invalidate entry to history. The position must be strictly inside the fact's held range; a missing fact returns `fact_not_found`, and a position outside the range returns `invalidate_out_of_range`. Set `RecallRequest.with_previous` to `true` to populate each recalled memory's `earlier` list with earlier facts in that keyed slot, nearest first; without it, `earlier` is `None`. `Fact` values in the list have no nested chain. `recall_all` has no `with_previous` flag. See the API types in [`model.rs`](../crates/palace/src/model.rs), the operation in [`palace.rs`](../crates/palace/src/palace.rs), and the SQLite implementation in [`sqlite/mod.rs`](../crates/palace/src/sqlite/mod.rs).
+
+Still planned: `revert`, `as_of_seq` replay and the replay and reproducibility tests (F5), and the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
 
 ## Build and test
 
