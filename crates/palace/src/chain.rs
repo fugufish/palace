@@ -8,8 +8,18 @@ use crate::position::Position;
 /// Nearest `valid_from` comes first. Equal starts break ties by descending id.
 /// `valid_to` is not read.
 pub(crate) fn earlier_for(facts: &[Fact], held_from: &Position, at: &Position) -> Vec<Fact> {
-    let _ = (facts, held_from, at);
-    todo!()
+    let mut earlier: Vec<Fact> = facts
+        .iter()
+        .filter(|fact| fact.valid_from < *held_from && fact.valid_from <= *at)
+        .cloned()
+        .collect();
+    earlier.sort_by(|left, right| {
+        right
+            .valid_from
+            .cmp(&left.valid_from)
+            .then(right.id.cmp(&left.id))
+    });
+    earlier
 }
 
 #[cfg(test)]
