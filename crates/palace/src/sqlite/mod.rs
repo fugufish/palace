@@ -1,18 +1,19 @@
 /// Schema creation and version checks.
 mod schema;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::PalaceError;
 use crate::model::{
-    AssertRequest, AssertResult, HistoryRequest, HistoryResult, RecallAllRequest, RecallAllResult,
-    RecallRequest, RecallResult,
+    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, Memory, Op,
+    RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
 };
 use crate::palace::{Backend, Palace};
+use crate::position::Position;
 
-#[allow(dead_code)]
 struct SqliteBackend(Mutex<Connection>);
 
 /// Current-state query executed by `recall` for one subject.
@@ -20,43 +21,396 @@ pub(crate) const RECALL_QUERY: &str = "SELECT fact_id, key, timeline, payload, v
      FROM facts WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
      AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) ORDER BY valid_from, fact_id";
 
+const RECALL_ALL_QUERY: &str = "SELECT fact_id, subject, key, timeline, payload, valid_from, valid_to \
+     FROM facts WHERE world = ? AND timeline = 'main' AND observer = ? \
+     AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) \
+     ORDER BY subject, valid_from, fact_id";
+
+const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
+     FROM log WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
+     ORDER BY seq";
+
+const INSERT_LOG: &str = "INSERT INTO log (
+        world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
+    ) VALUES (?1, ?2, 'assert', NULL, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
+
+const INSERT_FACT: &str = "INSERT INTO facts (
+        world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
+    ) VALUES (?1, ?2, 'main', ?3, ?4, ?5, ?6, NULL, ?7)";
+
+const UPSERT_WORLD: &str = "INSERT INTO worlds (world, head_seq) VALUES (?1, ?2)
+    ON CONFLICT(world) DO UPDATE SET head_seq = excluded.head_seq";
+
 /// Maps a SQLite failure to [`PalaceError::StoreUnavailable`].
-#[allow(dead_code)]
 fn map(_err: rusqlite::Error) -> PalaceError {
-    todo!()
+    PalaceError::StoreUnavailable
 }
 
 /// Opens the SQLite file at `path` and returns a store handle.
-pub(crate) fn open(_path: &std::path::Path) -> Result<Palace, PalaceError> {
-    todo!()
+pub(crate) fn open(path: &std::path::Path) -> Result<Palace, PalaceError> {
+    let mut conn = Connection::open(path).map_err(map)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")
+        .map_err(map)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map)?;
+    let migrated = schema::open_or_migrate(&tx);
+    end_tx(tx, migrated)?;
+    Ok(Palace::from_backend(Box::new(SqliteBackend(Mutex::new(
+        conn,
+    )))))
+}
+
+impl SqliteBackend {
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, PalaceError> {
+        self.0.lock().map_err(|_| PalaceError::StoreUnavailable)
+    }
 }
 
 impl Backend for SqliteBackend {
-    fn assert(&self, _request: &AssertRequest) -> Result<AssertResult, PalaceError> {
-        todo!()
+    fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        request
+            .key
+            .as_deref()
+            .map_or(Ok(()), |key| require_non_empty("key", key))?;
+        let mut conn = self.lock()?;
+        with_immediate(&mut conn, |tx| insert_assert(tx, request))
     }
 
-    fn recall(&self, _request: &RecallRequest) -> Result<RecallResult, PalaceError> {
-        todo!()
+    fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        let mut conn = self.lock()?;
+        with_deferred(&mut conn, |tx| recall_in(tx, request))
     }
 
-    fn recall_all(&self, _request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError> {
-        todo!()
+    fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        let mut conn = self.lock()?;
+        with_deferred(&mut conn, |tx| recall_all_in(tx, request))
     }
 
-    fn history(&self, _request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
-        todo!()
+    fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        let mut conn = self.lock()?;
+        with_deferred(&mut conn, |tx| history_in(tx, request))
     }
 
-    fn worlds_rows(&self, _world: &str) -> Result<i64, PalaceError> {
-        todo!()
+    fn worlds_rows(&self, world: &str) -> Result<i64, PalaceError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM worlds WHERE world = ?1",
+            [world],
+            |row| row.get(0),
+        )
+        .map_err(map)
     }
+}
+
+fn require_non_empty(_name: &str, value: &str) -> Result<(), PalaceError> {
+    if value.is_empty() {
+        Err(PalaceError::EmptyArgument)
+    } else {
+        Ok(())
+    }
+}
+
+fn end_tx<T>(tx: Transaction<'_>, result: Result<T, PalaceError>) -> Result<T, PalaceError> {
+    match result {
+        Ok(value) => {
+            tx.commit().map_err(map)?;
+            Ok(value)
+        }
+        Err(error) => {
+            tx.rollback().map_err(map)?;
+            Err(error)
+        }
+    }
+}
+
+fn with_immediate<T>(
+    conn: &mut Connection,
+    body: impl FnOnce(&Connection) -> Result<T, PalaceError>,
+) -> Result<T, PalaceError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map)?;
+    let result = body(&tx);
+    end_tx(tx, result)
+}
+
+fn with_deferred<T>(
+    conn: &mut Connection,
+    body: impl FnOnce(&Connection) -> Result<T, PalaceError>,
+) -> Result<T, PalaceError> {
+    let tx = conn.transaction().map_err(map)?;
+    let result = body(&tx);
+    end_tx(tx, result)
+}
+
+fn head_seq(conn: &Connection, world: &str) -> Result<i64, PalaceError> {
+    let head = conn
+        .query_row(
+            "SELECT head_seq FROM worlds WHERE world = ?1",
+            [world],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map)?;
+    match head {
+        None => Ok(0),
+        Some(head) if head >= 0 => Ok(head),
+        Some(_) => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+fn u64_from_i64(value: i64) -> Result<u64, PalaceError> {
+    u64::try_from(value).map_err(|_| PalaceError::StoreUnavailable)
+}
+
+fn recorded_at_millis() -> Result<i64, PalaceError> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| PalaceError::StoreUnavailable)?
+        .as_millis();
+    i64::try_from(millis).map_err(|_| PalaceError::StoreUnavailable)
+}
+
+fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
+    let head = head_seq(conn, &request.world)?;
+    let new_seq = head.checked_add(1).ok_or(PalaceError::StoreUnavailable)?;
+    let recorded_at = recorded_at_millis()?;
+    let at = request.at.to_bytes();
+    conn.execute(
+        INSERT_LOG,
+        params![
+            request.world,
+            new_seq,
+            request.observer,
+            request.subject,
+            request.key,
+            at,
+            request.payload,
+            recorded_at,
+        ],
+    )
+    .map_err(map)?;
+    conn.execute(
+        INSERT_FACT,
+        params![
+            request.world,
+            new_seq,
+            request.observer,
+            request.subject,
+            request.key,
+            at,
+            request.payload,
+        ],
+    )
+    .map_err(map)?;
+    conn.execute(UPSERT_WORLD, params![request.world, new_seq])
+        .map_err(map)?;
+    let seq = u64_from_i64(new_seq)?;
+    Ok(AssertResult { fact_id: seq, seq })
+}
+
+struct StoredFact {
+    fact_id: i64,
+    subject: String,
+    key: Option<String>,
+    timeline: String,
+    payload: Vec<u8>,
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+}
+
+fn stored_position(bytes: &[u8]) -> Result<Position, PalaceError> {
+    Position::from_bytes(bytes).map_err(|_| PalaceError::StoreUnavailable)
+}
+
+fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
+    Ok(Memory {
+        id: u64_from_i64(row.fact_id)?,
+        subject: row.subject,
+        key: row.key,
+        timeline: row.timeline,
+        payload: row.payload,
+        valid_from: stored_position(&row.valid_from)?,
+        valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
+        previous: None,
+    })
+}
+
+fn collect_query<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+) -> Result<Vec<T>, PalaceError> {
+    rows.collect::<Result<Vec<_>, _>>().map_err(map)
+}
+
+fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
+    let head = head_seq(conn, &request.world)?;
+    let memories = if head == 0 {
+        Vec::new()
+    } else {
+        let mut stmt = conn.prepare(RECALL_QUERY).map_err(map)?;
+        let at = request.at.to_bytes();
+        let rows = stmt
+            .query_map(
+                params![request.world, request.observer, request.subject, at, at],
+                |row| {
+                    Ok(StoredFact {
+                        fact_id: row.get(0)?,
+                        subject: request.subject.clone(),
+                        key: row.get(1)?,
+                        timeline: row.get(2)?,
+                        payload: row.get(3)?,
+                        valid_from: row.get(4)?,
+                        valid_to: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(map)?;
+        collect_query(rows)?
+            .into_iter()
+            .map(memory_from_fact)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(RecallResult {
+        world: request.world.clone(),
+        observer: request.observer.clone(),
+        subject: request.subject.clone(),
+        timeline: "main".to_string(),
+        at: request.at.clone(),
+        as_of_seq: u64_from_i64(head)?,
+        memories,
+    })
+}
+
+fn recall_all_in(
+    conn: &Connection,
+    request: &RecallAllRequest,
+) -> Result<RecallAllResult, PalaceError> {
+    let head = head_seq(conn, &request.world)?;
+    let memories = if head == 0 {
+        Vec::new()
+    } else {
+        let mut stmt = conn.prepare(RECALL_ALL_QUERY).map_err(map)?;
+        let at = request.at.to_bytes();
+        let rows = stmt
+            .query_map(params![request.world, request.observer, at, at], |row| {
+                Ok(StoredFact {
+                    fact_id: row.get(0)?,
+                    subject: row.get(1)?,
+                    key: row.get(2)?,
+                    timeline: row.get(3)?,
+                    payload: row.get(4)?,
+                    valid_from: row.get(5)?,
+                    valid_to: row.get(6)?,
+                })
+            })
+            .map_err(map)?;
+        collect_query(rows)?
+            .into_iter()
+            .map(memory_from_fact)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(RecallAllResult {
+        world: request.world.clone(),
+        observer: request.observer.clone(),
+        timeline: "main".to_string(),
+        at: request.at.clone(),
+        as_of_seq: u64_from_i64(head)?,
+        memories,
+    })
+}
+
+struct StoredEntry {
+    seq: i64,
+    op: String,
+    target_seq: Option<i64>,
+    timeline: String,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+    at: Vec<u8>,
+    payload: Vec<u8>,
+    recorded_at: i64,
+}
+
+fn parse_op(text: &str) -> Result<Op, PalaceError> {
+    match text {
+        "assert" => Ok(Op::Assert),
+        "invalidate" => Ok(Op::Invalidate),
+        "revert" => Ok(Op::Revert),
+        _ => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+fn entry_from(row: StoredEntry) -> Result<HistoryEntry, PalaceError> {
+    Ok(HistoryEntry {
+        seq: u64_from_i64(row.seq)?,
+        op: parse_op(&row.op)?,
+        target_seq: row.target_seq.map(u64_from_i64).transpose()?,
+        timeline: row.timeline,
+        observer: row.observer,
+        subject: row.subject,
+        key: row.key,
+        at: stored_position(&row.at)?,
+        payload: row.payload,
+        recorded_at: u64_from_i64(row.recorded_at)?,
+    })
+}
+
+fn history_in(conn: &Connection, request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
+    let head = head_seq(conn, &request.world)?;
+    let entries = if head == 0 {
+        Vec::new()
+    } else {
+        let mut stmt = conn.prepare(HISTORY_QUERY).map_err(map)?;
+        let rows = stmt
+            .query_map(
+                params![request.world, request.observer, request.subject],
+                |row| {
+                    Ok(StoredEntry {
+                        seq: row.get(0)?,
+                        op: row.get(1)?,
+                        target_seq: row.get(2)?,
+                        timeline: row.get(3)?,
+                        observer: row.get(4)?,
+                        subject: row.get(5)?,
+                        key: row.get(6)?,
+                        at: row.get(7)?,
+                        payload: row.get(8)?,
+                        recorded_at: row.get(9)?,
+                    })
+                },
+            )
+            .map_err(map)?;
+        collect_query(rows)?
+            .into_iter()
+            .map(entry_from)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(HistoryResult {
+        world: request.world.clone(),
+        observer: request.observer.clone(),
+        subject: request.subject.clone(),
+        as_of_seq: u64_from_i64(head)?,
+        entries,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::RECALL_QUERY;
-    use crate::{AssertRequest, Palace, Position, RecallRequest, RecallResult};
+    use crate::{AssertRequest, Palace, PalaceError, Position, RecallRequest, RecallResult};
 
     fn recall_at(palace: &Palace, at: &[i64]) -> RecallResult {
         palace
@@ -104,6 +458,43 @@ mod tests {
         assert_eq!(held.memories[0].valid_to, Some(valid_to));
         assert!(recall_at(&palace, &[5]).memories.is_empty());
         assert!(recall_at(&palace, &[6]).memories.is_empty());
+    }
+
+    #[test]
+    fn recall_maps_corrupt_valid_from_to_store_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let palace = Palace::open_sqlite(&path).unwrap();
+        palace
+            .assert(AssertRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                subject: "moiraine".to_string(),
+                key: None,
+                at: Position::from_slice(&[1]),
+                payload: b"held".to_vec(),
+            })
+            .unwrap();
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE facts SET valid_from = ?1 WHERE world = ?2 AND fact_id = 1",
+                rusqlite::params![vec![1_u8, 2, 3], "wheel-of-time"],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+        drop(conn);
+
+        let error = palace
+            .recall(RecallRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                subject: "moiraine".to_string(),
+                at: Position::from_slice(&[1]),
+            })
+            .unwrap_err();
+        assert_eq!(error, PalaceError::StoreUnavailable);
     }
 
     #[test]
