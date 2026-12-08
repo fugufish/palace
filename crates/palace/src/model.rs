@@ -28,6 +28,24 @@ pub struct AssertResult {
     pub seq: u64,
 }
 
+/// A request to end one fact at a position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvalidateRequest {
+    /// World that holds the fact.
+    pub world: String,
+    /// Identifier of the fact to end.
+    pub fact_id: u64,
+    /// Position at which the fact stops being held.
+    pub at: Position,
+}
+
+/// The sequence number assigned to one invalidate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidateResult {
+    /// Sequence number assigned to this invalidate.
+    pub seq: u64,
+}
+
 /// A request for the memories one observer holds about one subject.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecallRequest {
@@ -39,6 +57,8 @@ pub struct RecallRequest {
     pub subject: String,
     /// Position at which held memories are selected.
     pub at: Position,
+    /// When `true`, each memory includes its earlier facts.
+    pub with_previous: bool,
 }
 
 /// Memories held for one subject at one position.
@@ -114,6 +134,21 @@ pub struct HistoryResult {
     pub entries: Vec<HistoryEntry>,
 }
 
+/// One fact value, with no nested chain.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Fact {
+    /// Fact id, which is the sequence number of the asserting log entry.
+    pub id: u64,
+    /// Slot name when the fact is keyed. `None` for an unkeyed fact.
+    pub key: Option<String>,
+    /// Opaque bytes supplied to the asserting call.
+    pub payload: Vec<u8>,
+    /// First position at which the fact is held.
+    pub valid_from: Position,
+    /// First position at which the fact is no longer held. `None` means it is still held.
+    pub valid_to: Option<Position>,
+}
+
 /// One held memory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Memory {
@@ -133,6 +168,8 @@ pub struct Memory {
     pub valid_to: Option<Position>,
     /// Id of the nearest earlier fact in the same slot, if any.
     pub previous: Option<u64>,
+    /// Earlier facts in the same slot, nearest first. `None` when the caller did not ask.
+    pub earlier: Option<Vec<Fact>>,
 }
 
 /// A recorded log operation.

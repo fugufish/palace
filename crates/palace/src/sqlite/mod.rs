@@ -1,15 +1,19 @@
 /// Schema creation and version checks.
 mod schema;
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::chain::earlier_for;
 use crate::error::PalaceError;
+use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
-    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, Memory, Op,
-    RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
+    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
+    InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
+    RecallRequest, RecallResult,
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
@@ -49,6 +53,15 @@ const RECALL_ALL_QUERY: &str = "SELECT f.fact_id, f.subject, f.key, f.timeline, 
      AND f.valid_from <= ? AND (f.valid_to IS NULL OR f.valid_to > ?) \
      ORDER BY f.subject, f.valid_from, f.fact_id";
 
+const EARLIER_QUERY: &str = "SELECT fact_id, key, payload, valid_from, valid_to
+     FROM facts
+     WHERE world = ?1
+       AND timeline = 'main'
+       AND observer = ?2
+       AND subject = ?3
+       AND key IS NOT NULL
+       AND valid_from < ?4";
+
 const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
      FROM log WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
      ORDER BY seq";
@@ -56,6 +69,10 @@ const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, sub
 const INSERT_LOG: &str = "INSERT INTO log (
         world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
     ) VALUES (?1, ?2, 'assert', NULL, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
+
+const INSERT_INVALIDATE: &str = "INSERT INTO log (
+        world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
+    ) VALUES (?1, ?2, 'invalidate', ?3, 'main', ?4, ?5, ?6, ?7, ?8, ?9)";
 
 const INSERT_FACT: &str = "INSERT INTO facts (
         world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload
@@ -65,6 +82,9 @@ const CLOSE_FACT: &str = "UPDATE facts SET valid_to = ?1 WHERE world = ?2 AND fa
 
 const LOAD_SLOT: &str = "SELECT fact_id, valid_from, valid_to FROM facts \
      WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND subject = ?3 AND key = ?4";
+
+const LOAD_FACT: &str = "SELECT valid_from, valid_to, observer, subject, key FROM facts \
+     WHERE world = ?1 AND fact_id = ?2 AND timeline = 'main'";
 
 const UPSERT_WORLD: &str = "INSERT INTO worlds (world, head_seq) VALUES (?1, ?2)
     ON CONFLICT(world) DO UPDATE SET head_seq = excluded.head_seq";
@@ -108,6 +128,12 @@ impl Backend for SqliteBackend {
             .map_or(Ok(()), |key| require_non_empty("key", key))?;
         let mut conn = self.lock()?;
         with_immediate(&mut conn, |tx| insert_assert(tx, request))
+    }
+
+    fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        let mut conn = self.lock()?;
+        with_immediate(&mut conn, |tx| insert_invalidate(tx, request))
     }
 
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -268,6 +294,76 @@ fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertRes
     Ok(AssertResult { fact_id: seq, seq })
 }
 
+struct LoadedFact {
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+}
+
+fn insert_invalidate(
+    conn: &Connection,
+    request: &InvalidateRequest,
+) -> Result<InvalidateResult, PalaceError> {
+    let fact_id = i64::try_from(request.fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+    let row = conn
+        .query_row(LOAD_FACT, params![request.world, fact_id], |row| {
+            Ok(LoadedFact {
+                valid_from: row.get(0)?,
+                valid_to: row.get(1)?,
+                observer: row.get(2)?,
+                subject: row.get(3)?,
+                key: row.get(4)?,
+            })
+        })
+        .optional()
+        .map_err(map)?;
+    let range = match &row {
+        None => None,
+        Some(row) => Some(HeldRange {
+            valid_from: stored_position(&row.valid_from)?,
+            valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
+        }),
+    };
+    plan_invalidate(range.as_ref(), &request.at)?;
+    let Some(row) = row else {
+        return Err(PalaceError::FactNotFound);
+    };
+
+    let head = head_seq(conn, &request.world)?;
+    let new_seq = head.checked_add(1).ok_or(PalaceError::StoreUnavailable)?;
+    let recorded_at = recorded_at_millis()?;
+    let at = request.at.to_bytes();
+    // Empty blob, not NULL: history decodes `payload` into `Vec<u8>`.
+    let payload: Vec<u8> = Vec::new();
+    conn.execute(
+        INSERT_INVALIDATE,
+        params![
+            request.world,
+            new_seq,
+            fact_id,
+            row.observer,
+            row.subject,
+            row.key,
+            at,
+            payload,
+            recorded_at,
+        ],
+    )
+    .map_err(map)?;
+    let changed = conn
+        .execute(CLOSE_FACT, params![at, request.world, fact_id])
+        .map_err(map)?;
+    if changed != 1 {
+        return Err(PalaceError::StoreUnavailable);
+    }
+    conn.execute(UPSERT_WORLD, params![request.world, new_seq])
+        .map_err(map)?;
+    let seq = u64_from_i64(new_seq)?;
+    Ok(InvalidateResult { seq })
+}
+
 fn keyed_plan(
     conn: &Connection,
     request: &AssertRequest,
@@ -323,6 +419,7 @@ fn memory_from_fact(row: StoredFact) -> Result<Memory, PalaceError> {
         valid_from: stored_position(&row.valid_from)?,
         valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
         previous: row.previous.map(u64_from_i64).transpose()?,
+        earlier: None,
     })
 }
 
@@ -330,6 +427,53 @@ fn collect_query<T>(
     rows: impl Iterator<Item = rusqlite::Result<T>>,
 ) -> Result<Vec<T>, PalaceError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(map)
+}
+
+fn attach_earlier(
+    conn: &Connection,
+    request: &RecallRequest,
+    memories: &mut [Memory],
+) -> Result<(), PalaceError> {
+    let mut stmt = conn.prepare(EARLIER_QUERY).map_err(map)?;
+    let at = request.at.to_bytes();
+    let rows = stmt
+        .query_map(
+            params![request.world, request.observer, request.subject, at],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Option<Vec<u8>>>(4)?,
+                ))
+            },
+        )
+        .map_err(map)?;
+    let mut groups: HashMap<String, Vec<Fact>> = HashMap::new();
+    for row in rows {
+        let (fact_id, key, payload, valid_from, valid_to) = row.map_err(map)?;
+        let fact = Fact {
+            id: u64_from_i64(fact_id)?,
+            key: Some(key.clone()),
+            payload,
+            valid_from: stored_position(&valid_from)?,
+            valid_to: valid_to.as_deref().map(stored_position).transpose()?,
+        };
+        groups.entry(key).or_default().push(fact);
+    }
+    for memory in memories {
+        let earlier = match memory.key.as_deref() {
+            None => Vec::new(),
+            Some(key) => earlier_for(
+                groups.get(key).map(Vec::as_slice).unwrap_or(&[]),
+                &memory.valid_from,
+                &request.at,
+            ),
+        };
+        memory.earlier = Some(earlier);
+    }
+    Ok(())
 }
 
 fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -356,10 +500,14 @@ fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult,
                 },
             )
             .map_err(map)?;
-        collect_query(rows)?
+        let mut memories = collect_query(rows)?
             .into_iter()
             .map(memory_from_fact)
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, _>>()?;
+        if request.with_previous {
+            attach_earlier(conn, request, &mut memories)?;
+        }
+        memories
     };
     Ok(RecallResult {
         world: request.world.clone(),
@@ -499,6 +647,7 @@ mod tests {
                 observer: "rand".to_string(),
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(at),
+                with_previous: false,
             })
             .unwrap()
     }
@@ -572,6 +721,7 @@ mod tests {
                 observer: "rand".to_string(),
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(&[1]),
+                with_previous: false,
             })
             .unwrap_err();
         assert_eq!(error, PalaceError::StoreUnavailable);

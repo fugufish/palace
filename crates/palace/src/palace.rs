@@ -1,11 +1,12 @@
 use crate::error::PalaceError;
 use crate::model::{
-    AssertRequest, AssertResult, HistoryRequest, HistoryResult, RecallAllRequest, RecallAllResult,
-    RecallRequest, RecallResult,
+    AssertRequest, AssertResult, HistoryRequest, HistoryResult, InvalidateRequest,
+    InvalidateResult, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
 };
 
 pub(crate) trait Backend: Send + Sync {
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError>;
+    fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError>;
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError>;
     fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError>;
     fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError>;
@@ -32,6 +33,11 @@ impl Palace {
     /// Records one memory and returns its fact id and sequence number.
     pub fn assert(&self, request: AssertRequest) -> Result<AssertResult, PalaceError> {
         self.backend.assert(&request)
+    }
+
+    /// Ends one fact at the requested position and returns the new sequence number.
+    pub fn invalidate(&self, request: InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
+        self.backend.invalidate(&request)
     }
 
     /// Returns memories for one subject held at the requested position.

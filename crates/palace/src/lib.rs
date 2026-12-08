@@ -3,8 +3,12 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../../../README.md")]
 
+/// Earlier facts in a keyed slot, nearest first.
+mod chain;
 /// Errors returned by Palace operations.
 pub mod error;
+/// Pure plan for ending a held fact.
+mod invalidate;
 /// Request and result types for memory operations.
 mod model;
 /// The store handle and its private backend.
@@ -19,8 +23,9 @@ mod sqlite;
 
 pub use error::PalaceError;
 pub use model::{
-    AssertRequest, AssertResult, HistoryEntry, HistoryRequest, HistoryResult, Memory, Op,
-    RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
+    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
+    InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
+    RecallRequest, RecallResult,
 };
 pub use palace::Palace;
 pub use position::Position;
