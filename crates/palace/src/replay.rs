@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 
 use crate::error::PalaceError;
+use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::Op;
 use crate::position::Position;
+use crate::slot::{SlotFact, plan_keyed_assert};
 
 /// One log row supplied to replay. `recorded_at` is not part of the state.
 #[derive(Clone, Debug)]
@@ -40,20 +42,118 @@ pub(crate) struct ReplayedFact {
 
 /// Seqs undone by an active revert. Every revert in `entries` is honored.
 pub(crate) fn inactive_seqs(entries: &[LogEntry]) -> Result<HashSet<u64>, PalaceError> {
-    let _ = entries;
-    todo!("replay")
+    let mut present = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        if !present.insert(entry.seq) {
+            return Err(PalaceError::StoreUnavailable);
+        }
+    }
+
+    let mut reverts: Vec<&LogEntry> = entries
+        .iter()
+        .filter(|entry| entry.op == Op::Revert)
+        .collect();
+    reverts.sort_by(|left, right| right.seq.cmp(&left.seq));
+
+    let mut inactive = HashSet::new();
+    for revert in reverts {
+        let Some(target_seq) = revert.target_seq else {
+            return Err(PalaceError::StoreUnavailable);
+        };
+        if !present.contains(&target_seq) || target_seq >= revert.seq {
+            return Err(PalaceError::StoreUnavailable);
+        }
+        if inactive.contains(&revert.seq) {
+            continue;
+        }
+        inactive.insert(target_seq);
+    }
+    Ok(inactive)
 }
 
 /// Active entries applied in `seq` order. `entries` are one pair, already limited to `seq <= N`.
 pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, PalaceError> {
-    let _ = entries;
-    todo!("replay")
+    let mut ordered: Vec<&LogEntry> = entries.iter().collect();
+    ordered.sort_by_key(|entry| entry.seq);
+    let inactive = inactive_seqs(entries)?;
+
+    let mut facts = Vec::new();
+    for entry in ordered {
+        if inactive.contains(&entry.seq) {
+            continue;
+        }
+        match entry.op {
+            Op::Assert if entry.key.is_none() => facts.push(ReplayedFact {
+                id: entry.seq,
+                key: None,
+                payload: entry.payload.clone(),
+                valid_from: entry.at.clone(),
+                valid_to: None,
+            }),
+            Op::Assert => {
+                let slot = slot_for_key(&facts, entry.key.as_deref());
+                let plan = plan_keyed_assert(&slot, &entry.at)
+                    .map_err(|_| PalaceError::StoreUnavailable)?;
+                if let Some(close_id) = plan.close {
+                    close_fact(&mut facts, close_id, entry.at.clone());
+                }
+                facts.push(ReplayedFact {
+                    id: entry.seq,
+                    key: entry.key.clone(),
+                    payload: entry.payload.clone(),
+                    valid_from: entry.at.clone(),
+                    valid_to: plan.valid_to,
+                });
+            }
+            Op::Invalidate => {
+                let Some(target_seq) = entry.target_seq else {
+                    return Err(PalaceError::StoreUnavailable);
+                };
+                let Some(index) = facts.iter().position(|fact| fact.id == target_seq) else {
+                    continue;
+                };
+                let range = HeldRange {
+                    valid_from: facts[index].valid_from.clone(),
+                    valid_to: facts[index].valid_to.clone(),
+                };
+                if plan_invalidate(Some(&range), &entry.at).is_err() {
+                    return Err(PalaceError::StoreUnavailable);
+                }
+                facts[index].valid_to = Some(entry.at.clone());
+            }
+            Op::Revert => {}
+        }
+    }
+
+    facts.sort_by_key(|fact| fact.id);
+    Ok(facts)
 }
 
 /// `valid_from <= at` and (`valid_to` is absent or `at < valid_to`).
 pub(crate) fn held_at(valid_from: &Position, valid_to: &Option<Position>, at: &Position) -> bool {
-    let _ = (valid_from, valid_to, at);
-    todo!("replay")
+    *valid_from <= *at
+        && match valid_to {
+            None => true,
+            Some(valid_to) => at < valid_to,
+        }
+}
+
+fn slot_for_key(facts: &[ReplayedFact], key: Option<&str>) -> Vec<SlotFact> {
+    facts
+        .iter()
+        .filter(|fact| fact.key.as_deref() == key)
+        .map(|fact| SlotFact {
+            fact_id: fact.id,
+            valid_from: fact.valid_from.clone(),
+            valid_to: fact.valid_to.clone(),
+        })
+        .collect()
+}
+
+fn close_fact(facts: &mut [ReplayedFact], fact_id: u64, at: Position) {
+    if let Some(fact) = facts.iter_mut().find(|fact| fact.id == fact_id) {
+        fact.valid_to = Some(at);
+    }
 }
 
 #[cfg(test)]
