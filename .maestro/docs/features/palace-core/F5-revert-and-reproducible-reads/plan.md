@@ -1,13 +1,13 @@
 # Plan: Revert and reproducible reads
-**Status:** Approved
+**Status:** Draft
 **Feature:** F5 Revert and reproducible reads (#9)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@483253dc9c1f6bb7548d9f7d9ba50ece154190c8
 
 ## Global constraints
 
-Normative sources: PRD section "F5. Revert and reproducible reads" at `483253dc9c1f6bb7548d9f7d9ba50ece154190c8`, `architecture.md` at `dee2df6b4cd442fc6e2b29e98811861762afe517` (Approved), and `qa-plan.md` at `db33ae3163683838a1f6a340ca3f16462a5390f7` (Approved, scenarios S1–S22, all automated). Where this plan names a type, a signature, or SQL, those documents are exact; this plan only sequences the work. F4 (`Palace`, the SQLite backend, schema version 2, `plan_keyed_assert`, `plan_invalidate`, `earlier_for`, and `tests/conformance/`) is already on this branch and is the base F5 edits.
+Normative sources: PRD section "F5. Revert and reproducible reads" at `483253dc9c1f6bb7548d9f7d9ba50ece154190c8`, `architecture.md` at `7bcc76c7c085e7a39a98f20e5a8cf18d26595398` (Approved), and `qa-plan.md` at `b217ba7e522ab6c6e6191ee2b0585f5cba829b5b` (Approved, scenarios S1–S24, all automated). Where this plan names a type, a signature, or SQL, those documents are exact; this plan only sequences the work. F4 (`Palace`, the SQLite backend, schema version 2, `plan_keyed_assert`, `plan_invalidate`, `earlier_for`, and `tests/conformance/`) is already on this branch and is the base F5 edits.
 
-F5 changes no user interface (`User-visible: no`, per architecture.md and the PRD). There is no UX document and no sign-off sheet. Every scenario is automated and non-user-facing (qa-plan S1–S22, column "User-facing" = n).
+F5 changes no user interface (`User-visible: no`, per architecture.md and the PRD). There is no UX document and no sign-off sheet. Every scenario is automated and non-user-facing (qa-plan S1–S24, column "User-facing" = n).
 
 No seed data, accounts, flags, services, stubs, or reset step are required. There is no setup command beyond plain `cargo test` at the repository root. Each conformance case creates its own temporary on-disk SQLite store through `Harness`. Unit tests construct log entries, facts, and replayed slots in memory. The canonical codec fixture is a fixed hex string in `canonical.rs`. There is no Compose file, no `.maestro/signoff/` material, and no `PALACE_TEST_POSTGRES_URL`. No task reads that variable, and none sets it.
 
@@ -16,7 +16,7 @@ Constraints that apply to every task:
 - Package identity is unchanged: `palace` `0.1.0`, edition `2024`, `rust-version = "1.91"`, `license = "MIT OR Apache-2.0"`, `description = "Temporal memory graph"`. The only manifest edit is Task 1's `proptest = "1.12"` dev-dependency in `crates/palace/Cargo.toml`, next to `tempfile`. No feature flag changes. `proptest-derive` is not added. The workspace `Cargo.toml` gains no dependency. `cargo test` updates `Cargo.lock`; no task hand-edits the lockfile. proptest 1.12.0's minimum Rust is 1.88, below this crate's 1.91 floor, so `rust-version` stays `1.91`. The edition-2024 resolver (v3) respects `rust-version` 1.91 when it selects a version, and `Cargo.lock` pins the exact release.
 - No task writes Postgres code, a `Postgres` harness, `compose.yaml`, anything under `bindings/elixir`, or anything under `.github/`. F5 is SQLite-only; F6 owns Postgres and calls the same `cases` functions, including the property test and the reproducibility test.
 - The verification command for every task is plain `cargo test` at the repository root. No task passes `--features`, `--all-features`, or sets `PALACE_TEST_POSTGRES_URL`. Default features (`sqlite` on) are what every test runs under. A task whose scenarios are not all green yet is done when the tests it names pass and the remaining F5 tests still fail at runtime. Only Task 6 makes the whole command exit 0. That green workspace `cargo test` is the completion check for this feature.
-- `crates/palace/src/lib.rs` already has `#![deny(missing_docs)]`. Every new public type, field, `Palace::revert`, and hidden probe item has a doc comment. `PalaceError::RevertTargetMissing` (code `revert_target_missing`, display "revert target is missing"), `PalaceError::RevertTargetInactive` (code `revert_target_inactive`, display "revert target is inactive"), and `PalaceError::SeqOutOfRange` (code `seq_out_of_range`, display "sequence is past the log head") already exist. F5 is the first operation that returns them. No task edits `error.rs`. `palace_error_codes_match_q3` stays as it is.
+- `crates/palace/src/lib.rs` already has `#![deny(missing_docs)]`. Every new public type, field, `Palace::revert`, and hidden probe item has a doc comment. `PalaceError::RevertTargetMissing` (code `revert_target_missing`, display "revert target is missing"), `PalaceError::RevertTargetInactive` (code `revert_target_inactive`, display "revert target is inactive"), and `PalaceError::SeqOutOfRange` (code `seq_out_of_range`, display "sequence is past the log head") already exist. F5 is the first operation that returns them. Task 5 adds `PalaceError::RevertConflict` (code `revert_conflict`, display "revert conflicts with later entries") and is the first operation that returns it. Task 5 is the only task that edits `error.rs`. It adds the variant, its doc comment, the `code()` arm, the `Display` arm, the `expected` match arm, and the `palace_error_codes_match_q3` loop entry. The other variants stay as they are.
 - F5's boundary, enforced by every task: no `export`, no `import`, no Postgres backend, no `as_of_seq` on `HistoryRequest`, no `previous` or `earlier` column, no schema-version bump, no new index, no `PRAGMA journal_mode`, no change to `PRAGMA busy_timeout = 5000`, no connection pool. `docs/design.md` stays as it is. `README.md` changes only the doctest's `RecallRequest` literal, which must gain `as_of_seq: None`. The doctest's assertion stays the payload check. `assert` and `invalidate` keep their incremental writes and do not call `replay_pair`. `INSERT_LOG`, `INSERT_INVALIDATE`, `RECALL_QUERY`, `RECALL_ALL_QUERY`, and `EARLIER_QUERY` stay byte-for-byte. `slot.rs`, `invalidate.rs`, and `position.rs` stay as they are. `schema.rs` changes only the one `RecallRequest` literal named in Task 1. `CURRENT_SCHEMA_VERSION`, `MIGRATION_1`, and `MIGRATION_2` stay as F4 left them.
 - `replay.rs` is crate-private and is not behind `feature = "sqlite"`, so F6's Postgres backend can call `inactive_seqs`, `replay_pair`, and `held_at`. `mod replay` in `lib.rs` is unconditional. `previous_id` is added on the existing crate-private `chain.rs`.
 
@@ -73,10 +73,17 @@ pub(crate) struct ReplayedFact {
     pub valid_to: Option<Position>,
 }
 
+pub(crate) enum ReplayError {
+    Conflict,
+    Unavailable,
+}
+
 pub(crate) fn inactive_seqs(entries: &[LogEntry]) -> Result<HashSet<u64>, PalaceError>;
-pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, PalaceError>;
+pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, ReplayError>;
 pub(crate) fn held_at(valid_from: &Position, valid_to: &Option<Position>, at: &Position) -> bool;
 ```
+
+`ReplayError` is the end state after Task 5. Task 1 and Task 2 committed `replay_pair` as `Result<Vec<ReplayedFact>, PalaceError>`, with planner errors mapped to `StoreUnavailable`. Task 5 changes that return type and does not reopen Task 1 or Task 2. `inactive_seqs` still returns only `Ok` or `StoreUnavailable`. `replay_pair` maps that error to `ReplayError::Unavailable`. `Conflict` is `plan_keyed_assert`'s `DuplicateStart`, or `plan_invalidate`'s `Err` when the fact is present. `Unavailable` is structural corruption and the two-facts-held branch of `plan_keyed_assert`. `replay_pair` does not return `PalaceError`.
 
 ```rust
 pub(crate) fn previous_id(facts: &[Fact], held_from: &Position) -> Option<u64>;
@@ -112,22 +119,24 @@ Automated scenario names (qa-plan.md, all automated, none user-facing):
 | S20 | `canonical::tests`; `cargo test -p palace canonical::tests` |
 | S21 | `replay::tests`; `cargo test -p palace replay::tests` |
 | S22 | `chain::tests` functions whose names contain `previous_id`; `cargo test -p palace previous_id` |
+| S23 | `conformance::cases::revert_of_revert_conflicting_invalidate_is_revert_conflict::<H>` |
+| S24 | `conformance::cases::revert_of_revert_duplicate_keyed_start_is_revert_conflict::<H>` |
 
 `<H>` is the generic `Harness` parameter from `conformance/cases.rs`, instantiated as `Sqlite` in `conformance/sqlite.rs` via `conformance_suite!`. Cases in `cases.rs` see `palace::*`, `Harness`, `super::canonical`, and `super::model_check`. They do not name `replay_pair`, `rusqlite`, or SQLite types. S20 lives in the integration-test crate. S21 and S22 live in the library modules because they have no store. The `previous_id` filter matches test-function names, so every S22 function name contains `previous_id`.
 
 ## Waves
 
-Wave 1 is Task 1 alone. It writes every automated test named above, the canonical encoder and its hex fixture, the independent `model_check` checker, the proptest dev-dependency, the harness probe methods, and only the public types and `todo!()` stubs those tests need in order to compile. Every new test fails at runtime except S20. S20 passes in Task 1 because the oracle is the test helper itself; Task 6 lists it so the green workspace run keeps the fixture. A compile error is not a done state for Task 1.
+Wave 1 is Task 1 alone. It is committed (`12ab404`). It wrote automated tests S1–S22, the canonical encoder and its hex fixture, the independent `model_check` checker, the proptest dev-dependency, the harness probe methods, and only the public types and `todo!()` stubs those tests needed in order to compile. S23 and S24 are listed on Task 1's Covers because that task names every automated scenario. Task 5 writes those two cases, because Tasks 1–4 are already committed and this plan does not insert a task ahead of Task 5. The tests Task 1 added failed at runtime except S20 until a later task implemented them. S9, S10, S21, and S22 pass from the committed wave-2 tasks. S20 passes in Task 1 because the oracle is the test helper itself; Task 6 lists it so the green workspace run keeps the fixture. A compile error is not a done state for Task 1.
 
 The public signatures (`RevertRequest`, `RevertResult`, `as_of_seq`, `Backend::revert`, `Palace::revert`, `FactRow`, and the probe methods) land in Task 1 so the suite compiles. Task 4 does not edit `model.rs` or `palace.rs`. It fills the SQLite behavior of the `as_of_seq` bounds and the two probe statements. That is the adjustment to the suggested "model and API plumbing" task: the types are compile stubs in wave 1, and the store behavior that makes S9 and S10 pass is wave 2.
 
-Wave 2 is Task 2, Task 3, and Task 4 together. They do not depend on each other. Task 2 edits only `crates/palace/src/replay.rs`. Task 3 edits only `crates/palace/src/chain.rs`. Task 4 edits only `crates/palace/src/sqlite/mod.rs`. Task 1 has already declared `mod replay`, added `previous_id`'s signature, and written the unit tests in those files.
+Wave 2 is Task 2, Task 3, and Task 4 together. They are committed (`430eecd`, `cf9e9e5`, `71aaef3`). They do not depend on each other. Task 2 edits only `crates/palace/src/replay.rs`. Task 3 edits only `crates/palace/src/chain.rs`. Task 4 edits only `crates/palace/src/sqlite/mod.rs`. Task 1 has already declared `mod replay`, added `previous_id`'s signature, and written the unit tests in those files.
 
-Wave 3 is Task 5 alone. It replaces `todo!("revert")` in `crates/palace/src/sqlite/mod.rs` and calls `replay_pair`. It depends on Task 2 and Task 4. Task 4 and Task 5 share a file, so they are not one wave.
+Wave 3 is Task 5 alone. It is the uncommitted revert in `crates/palace/src/sqlite/mod.rs`: the pair rebuild is in the working tree, and that code maps every `replay_pair` error to `StoreUnavailable`. This task replaces that mapping with `ReplayError::Conflict` to `RevertConflict`, and it adds the variant, `ReplayError`, the S23 and S24 cases, the model checker's `revert_conflict` prediction, and property suffix steps 11–19. It depends on Task 2 and Task 4. Task 4 and Task 5 share `sqlite/mod.rs`, so they are not one wave. Task 5 also edits `replay.rs` (Task 2's file) and `cases.rs`, `sqlite.rs`, and `model_check.rs` (Task 1's files). Those pairs are different waves.
 
-Wave 4 is Task 6 alone. It replaces `todo!("historical recall")` in the same `crates/palace/src/sqlite/mod.rs` and calls `replay_pair`, `held_at`, `previous_id`, and `earlier_for`. It depends on Task 3 and Task 5. Task 5 and Task 6 share a file, so they are not one wave. `sqlite/mod.rs` is one file: probe and `as_of_seq` bounds, then the revert write, then the historical read, are sequenced.
+Wave 4 is Task 6 alone. It is not started. It replaces `todo!("historical recall")` in the same `crates/palace/src/sqlite/mod.rs` and calls `replay_pair`, `held_at`, `previous_id`, and `earlier_for`. It maps both `ReplayError::Conflict` and `ReplayError::Unavailable` to `StoreUnavailable`. It depends on Task 3 and Task 5. Task 5 and Task 6 share a file, so they are not one wave. `sqlite/mod.rs` is one file: probe and `as_of_seq` bounds, then the revert write, then the historical read, are sequenced.
 
-No task edits `error.rs`, `position.rs`, `slot.rs`, `invalidate.rs`, or `docs/design.md`. After Task 1, no task edits `model.rs`, `palace.rs`, `lib.rs`, `schema.rs`, `cases.rs`, `sqlite.rs`, `canonical.rs`, `model_check.rs`, `conformance.rs`, `Cargo.toml`, `Cargo.lock`, or `README.md`.
+No task edits `position.rs`, `slot.rs`, `invalidate.rs`, or `docs/design.md`. Task 5 is the only task that edits `error.rs`. After Task 1, no task edits `model.rs`, `palace.rs`, `lib.rs`, `schema.rs`, `canonical.rs`, `conformance.rs`, `Cargo.toml`, `Cargo.lock`, or `README.md`. Task 5 is the later edit to `cases.rs`, `tests/conformance/sqlite.rs`, `model_check.rs`, and `replay.rs`.
 
 Tier is `pool` for every task. The change is library code plus tests; nothing needs a named tier. Role is `dev` for every task.
 
@@ -137,7 +146,7 @@ Tier is `pool` for every task. The change is library code plus tests; nothing ne
 **Wave:** 1
 **Depends on:** none
 **Files:** crates/palace/Cargo.toml, Cargo.lock, crates/palace/src/lib.rs, crates/palace/src/model.rs, crates/palace/src/palace.rs, crates/palace/src/replay.rs, crates/palace/src/chain.rs, crates/palace/src/sqlite/mod.rs, crates/palace/src/sqlite/schema.rs, crates/palace/tests/conformance.rs, crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/tests/conformance/canonical.rs, crates/palace/tests/conformance/model_check.rs, README.md
-**Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22
+**Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24
 
 Task 1 stays the only wave-1 task. The dev commits the work inside it as five checkpoints, in this order. Each commit compiles. The check is plain `cargo test` at the repository root: a checkpoint may add tests that fail at runtime, and it leaves the crate able to compile.
 
@@ -168,7 +177,7 @@ Compile fixes, and nothing else, in existing literals. Each new `RecallRequest` 
 
 Public types, the trait methods, and `Palace::revert` are the final signatures from Global constraints, with doc comments. `Palace::revert` forwards to `self.backend.revert(&request)`. `Palace::probe_fact_rows` and `Palace::probe_overwrite_fact_payload` forward the same way, each `#[doc(hidden)]` with a doc comment, matching `probe_worlds_rows`. `SqliteBackend`'s `revert`, `fact_rows`, and `overwrite_fact_payload` are `todo!("revert")`, `todo!("fact_rows")`, and `todo!("overwrite_fact_payload")`. They must not open a transaction and must not write. `recall_in` and `recall_all_in` ignore `as_of_seq` in this task. Declare `mod replay;` next to `mod slot` and `mod invalidate`, with a module doc comment, and no `#[cfg]`. Re-export `RevertRequest`, `RevertResult`, and `#[doc(hidden)] FactRow`.
 
-`replay.rs` declares `LogEntry`, `ReplayedFact`, `inactive_seqs`, `replay_pair`, and `held_at` at the final signatures. The three functions are `todo!("replay")`. `chain.rs` declares `previous_id` at the final signature with `todo!("previous_id")`. Leave `earlier_for` and its tests unchanged.
+`replay.rs` declares `LogEntry`, `ReplayedFact`, `inactive_seqs`, `replay_pair`, and `held_at`. Task 1's committed `replay_pair` returns `Result<Vec<ReplayedFact>, PalaceError>`. Task 5 changes that return to `ReplayError`. The three functions are `todo!("replay")` in this task. `chain.rs` declares `previous_id` at the final signature with `todo!("previous_id")`. Leave `earlier_for` and its tests unchanged.
 
 `canonical.rs` is `pub(super)` to the integration-test crate. Implement `encode_recall` with the big-endian layout in architecture.md "The reproducibility codec is a test helper". It is not in `src/` and not re-exported from the library. The field order is `world`, `observer`, `subject`, `timeline`, `at`, `as_of_seq`, `memories`, and for each memory `id`, `key`, `value` as length-prefixed raw bytes of `payload`, `valid_from`, `valid_to`, `previous`, then `earlier`. `None` and `Some(empty)` for `earlier` differ. The helper does not sort. Put the fixture tests in a plain `mod tests` with `#[test]` functions.
 
@@ -237,7 +246,7 @@ Replace the `todo!("replay")` bodies of `inactive_seqs`, `replay_pair`, and `hel
 
 `inactive_seqs` indexes entries by `seq`. A duplicate `seq` is `StoreUnavailable`. A revert whose `target_seq` is missing, whose target is not in the slice, or whose target `seq` is greater than or equal to its own `seq`, is `StoreUnavailable`. Otherwise it walks reverts from highest `seq` to lowest. A revert whose own `seq` is already inactive is skipped, and its target is not inserted. Every other revert inserts its target. An entry is inactive when any active revert targets it. Two active reverts of the same target leave the target inactive. Finding the target already inactive is `Ok`, not `StoreUnavailable`. The function returns only `Ok` or `StoreUnavailable`.
 
-`replay_pair` sorts the slice by `seq`, calls `inactive_seqs`, and skips every inactive entry. `Assert` with `key: None` appends a fact whose id is the entry `seq`, whose `valid_from` is `at`, and whose `valid_to` is `None`. `Assert` with a key builds a `SlotFact` list from the facts already produced for that key and calls `plan_keyed_assert`. `Ok` closes `plan.close` by setting that fact's `valid_to` to `at`, and inserts the new fact with `plan.valid_to`. `Err` becomes `StoreUnavailable`. `Invalidate` with `target_seq: None` is `StoreUnavailable`. No fact with that id means the entry has no effect and replay continues. A fact that is present is passed to `plan_invalidate` as a `HeldRange`. `Ok` sets `valid_to` to the entry's `at`. `Err` becomes `StoreUnavailable`. Do not call `plan_invalidate(None)`. `Revert` writes no fact. Return every fact sorted by `id`, including facts not held at a query position. `held_at` is `valid_from <= at` and (`valid_to` is absent or `at < valid_to`).
+`replay_pair` sorts the slice by `seq`, calls `inactive_seqs`, and skips every inactive entry. `Assert` with `key: None` appends a fact whose id is the entry `seq`, whose `valid_from` is `at`, and whose `valid_to` is `None`. `Assert` with a key builds a `SlotFact` list from the facts already produced for that key and calls `plan_keyed_assert`. `Ok` closes `plan.close` by setting that fact's `valid_to` to `at`, and inserts the new fact with `plan.valid_to`. `Err` becomes `StoreUnavailable`. `Invalidate` with `target_seq: None` is `StoreUnavailable`. No fact with that id means the entry has no effect and replay continues. A fact that is present is passed to `plan_invalidate` as a `HeldRange`. `Ok` sets `valid_to` to the entry's `at`. `Err` becomes `StoreUnavailable`. Do not call `plan_invalidate(None)`. `Revert` writes no fact. Return every fact sorted by `id`, including facts not held at a query position. `held_at` is `valid_from <= at` and (`valid_to` is absent or `at < valid_to`). This committed task returns `PalaceError`. Task 5 replaces that return with `ReplayError` and updates `replay_pair_illegal_range_or_duplicate_start_is_store_unavailable`. Do not redo that split in this task.
 
 This task has no store. S1–S19 and S8–S14 stay red until later tasks call these functions from SQLite.
 
@@ -304,10 +313,10 @@ Done when `recall_as_of_zero_is_empty` and `recall_as_of_past_head_is_seq_out_of
 **Tier:** pool
 **Wave:** 3
 **Depends on:** 2, 4
-**Files:** crates/palace/src/sqlite/mod.rs
-**Covers:** S1, S2, S3, S4, S5, S6, S7, S13, S14, S16, S17, S18, S19
+**Files:** crates/palace/src/sqlite/mod.rs, crates/palace/src/error.rs, crates/palace/src/replay.rs, crates/palace/tests/conformance/cases.rs, crates/palace/tests/conformance/sqlite.rs, crates/palace/tests/conformance/model_check.rs
+**Covers:** S1, S2, S3, S4, S5, S6, S7, S13, S14, S16, S17, S18, S19, S23, S24
 
-Replace `todo!("revert")` on `SqliteBackend::revert`. Leave `Palace::revert` as the forwarder. Leave the Task 4 probe statements, the `as_of_seq` arms, and `todo!("historical recall")` as they are. Leave validation helpers, `map`, `busy_timeout`, journal mode, `insert_assert`, `insert_invalidate`, `INSERT_LOG`, `INSERT_INVALIDATE`, `RECALL_QUERY`, `RECALL_ALL_QUERY`, and `EARLIER_QUERY` as they are.
+Replace `todo!("revert")` on `SqliteBackend::revert`. The working tree already has that body and maps `replay_pair`'s `Err` to `StoreUnavailable`. Keep the validate, insert, delete, fact insert, and worlds upsert that body already performs. Replace only the replay-error mapping, as specified below. Leave `Palace::revert` as the forwarder. Leave the Task 4 probe statements, the `as_of_seq` arms, and `todo!("historical recall")` as they are. Leave validation helpers, `map`, `busy_timeout`, journal mode, `insert_assert`, `insert_invalidate`, `INSERT_LOG`, `INSERT_INVALIDATE`, `RECALL_QUERY`, `RECALL_ALL_QUERY`, and `EARLIER_QUERY` as they are.
 
 Reject an empty `world` with `EmptyArgument` before any transaction, using `require_non_empty`. `seq` has no empty form. Then use `with_immediate`. Inside that transaction, before any `INSERT`, `UPDATE`, or `DELETE`:
 
@@ -326,7 +335,7 @@ ORDER BY seq
 
 `inactive_seqs` on that slice decides activity. `Err` is `StoreUnavailable` and a rollback. The target `seq` present in the inactive set is `RevertTargetInactive`. Any active entry may be reverted.
 
-On success, still inside the transaction: `new_seq = head + 1` (`checked_add`, overflow is `StoreUnavailable`). Build the new revert as a `LogEntry` (`op: Revert`, `target_seq: Some(target)`, `key` and `at` copied from the target, `payload` empty) and append it to the pair's slice. `replay_pair` on that slice is the cache to store. `Err` rolls back, so a corrupt pair cannot gain a revert row. Domain codes from `plan_invalidate` or `plan_keyed_assert` stay inside `replay_pair` and surface here only as `StoreUnavailable`. Then write, in this order:
+On success, still inside the transaction: `new_seq = head + 1` (`checked_add`, overflow is `StoreUnavailable`). Build the new revert as a `LogEntry` (`op: Revert`, `target_seq: Some(target)`, `key` and `at` copied from the target, `payload` empty) and append it to the pair's slice. `replay_pair` on that slice, including the candidate, is the cache to store. Do not inspect the target `op` before the call. `ReplayError::Conflict` rolls back and returns `PalaceError::RevertConflict`. `ReplayError::Unavailable` rolls back and returns `StoreUnavailable`. Either error appends nothing. `replay_pair` does not return `DuplicateStart`, `InvalidateOutOfRange`, or `FactNotFound`, and `revert` does not return those variants for this failure. Then, only on `Ok`, write, in this order:
 
 1. Insert one `log` row with a new statement. Leave `INSERT_LOG` and `INSERT_INVALIDATE` byte-for-byte:
 
@@ -344,9 +353,47 @@ INSERT INTO log (
 
 The delete runs before the inserts. Commit returns `RevertResult { seq: new_seq }`. `assert` and `invalidate` stay incremental. A live invalidate of a fact the rebuild deleted still takes F4's `plan_invalidate(None)` path.
 
-Keep every Task 1 test and assertion unchanged. Do not touch `schema.rs`, `replay.rs`, `chain.rs`, `lib.rs`, `palace.rs`, `model.rs`, `cases.rs`, `model_check.rs`, or `sqlite.rs`.
+In `error.rs`, add `PalaceError::RevertConflict` next to `SeqOutOfRange`, with a doc comment. `code()` returns `revert_conflict`. `Display` is "revert conflicts with later entries". Add the same pair to `expected`, and add the variant to the `palace_error_codes_match_q3` loop. Leave every other variant's code and display as they are. `#[non_exhaustive]` stays.
 
-Done when `revert_assert_hides_fact_and_keeps_history`, `revert_of_revert_restores_assert`, `revert_missing_target_leaves_log_unchanged`, `revert_inactive_target_leaves_log_unchanged`, `invalidate_reverted_fact_is_fact_not_found`, `revert_assert_keeps_later_invalidate_in_history`, `revert_of_revert_reapplies_invalidate`, `restored_fact_invalidate_ends_range`, `revert_of_revert_of_invalidate_reapplies_invalidate`, `revert_invalidate_restores_open_range`, `revert_keyed_later_start_drops_abutment`, `revert_keyed_rebuild_recomputes_abutment`, and `replay_matches_facts_property` pass under plain `cargo test` at the repository root. S9 and S10 still pass. `replay::tests` still passes. S8, S11, and S12 still fail on `todo!("historical recall")`. `current_state_recall_uses_facts_lookup_index` still passes. The suite as a whole is still non-zero. Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
+In `replay.rs`, add `ReplayError` with `Conflict` and `Unavailable`. Change `replay_pair` to return `Result<Vec<ReplayedFact>, ReplayError>`. `plan_keyed_assert`'s `DuplicateStart` is `Conflict`. Its two-facts-held `StoreUnavailable` is `Unavailable`. An invalidate with `target_seq: None`, and `inactive_seqs`'s `StoreUnavailable`, are `Unavailable`. `plan_invalidate`'s `Err` when the fact is present is `Conflict`. Do not call `plan_invalidate(None)`. Update `replay_pair_illegal_range_or_duplicate_start_is_store_unavailable`: an active invalidate outside the held range and two keyed asserts at the same start return `ReplayError::Conflict`; an invalidate with `target_seq: None` returns `ReplayError::Unavailable`. Those results are not `InvalidateOutOfRange`, `FactNotFound`, or `DuplicateStart`. Leave the other `replay::tests` assertions unchanged.
+
+In `cases.rs`, add S23 and S24 next to the other revert cases, and extend S14's suffix. Leave S1–S13 and S16–S20 assertions unchanged.
+
+- S23 `revert_of_revert_conflicting_invalidate_is_revert_conflict`: assert A at `[1]` (seq 1), invalidate at `[5]` (seq 2), revert the invalidate (seq 3), invalidate at `[7]` (seq 4). Revert seq 3 returns `Err(PalaceError::RevertConflict)` whose `code()` is `revert_conflict` and whose display is "revert conflicts with later entries". Head stays 4. History length stays 4. Recall at `[6]` returns A with `valid_to` `[7]`.
+- S24 `revert_of_revert_duplicate_keyed_start_is_revert_conflict`: keyed assert A at `[5]` (seq 1), revert A (seq 2), keyed assert B at `[5]` (seq 3) succeeds because A is inactive. Revert seq 2 returns `Err(PalaceError::RevertConflict)` whose `code()` is `revert_conflict` and whose display is "revert conflicts with later entries". Head stays 3. History length stays 3. Recall at `[5]` returns B.
+
+Extend the S14 suffix, after step 10, on observer `rand` and subject `moiraine`. Keys `conflict` and `conflict-start` are not in the random draw. Do not undo the step-2 invalidate at `[102]`; that revert succeeds.
+
+11. Assert key `conflict` at `[1]`.
+12. Invalidate that fact at `[5]`. This succeeds. `valid_to` is `[5]`.
+13. Revert that invalidate. The fact is open.
+14. Invalidate that fact at `[7]`. This succeeds. Recall at `[6]` returns the fact with `valid_to` `[7]`.
+15. Revert the revert from step 13. `revert_conflict`. Head unchanged. Recall at `[6]` still returns the fact with `valid_to` `[7]`.
+16. Assert key `conflict-start` at `[5]`.
+17. Revert that assert. The fact disappears.
+18. Assert key `conflict-start` at `[5]` again. This succeeds.
+19. Revert the revert from step 17. `revert_conflict`. Head unchanged. Recall at `[5]` returns the fact from step 18.
+
+Rejected calls include `revert_conflict`. On `Err` the head is unchanged. A `StoreUnavailable` from the store still fails the trial.
+
+In `model_check.rs`, predict `revert_conflict` with the checker's own trial rebuild. Do not call `replay_pair`, `inactive_seqs`, `plan_keyed_assert`, or `plan_invalidate`. `Model::revert` already rebuilds the pair before it commits `log`, `slots`, and `head`. Today `rebuild_pair` collapses `DuplicateStart` and an invalidate outside the held range into `StoreUnavailable`. On the revert trial, those two results are `PalaceError::RevertConflict`, and the method leaves `log`, `slots`, and `head` unchanged. The two-facts-held branch stays `StoreUnavailable`.
+
+In `tests/conformance/sqlite.rs`, add these lines inside `conformance_suite!`, after `revert_keyed_rebuild_recomputes_abutment`:
+
+```rust
+#[test]
+fn revert_of_revert_conflicting_invalidate_is_revert_conflict() {
+    cases::revert_of_revert_conflicting_invalidate_is_revert_conflict::<$harness>();
+}
+#[test]
+fn revert_of_revert_duplicate_keyed_start_is_revert_conflict() {
+    cases::revert_of_revert_duplicate_keyed_start_is_revert_conflict::<$harness>();
+}
+```
+
+Do not touch `schema.rs`, `chain.rs`, `lib.rs`, `palace.rs`, `model.rs`, `canonical.rs`, or `conformance.rs`.
+
+Done when `revert_assert_hides_fact_and_keeps_history`, `revert_of_revert_restores_assert`, `revert_missing_target_leaves_log_unchanged`, `revert_inactive_target_leaves_log_unchanged`, `invalidate_reverted_fact_is_fact_not_found`, `revert_assert_keeps_later_invalidate_in_history`, `revert_of_revert_reapplies_invalidate`, `restored_fact_invalidate_ends_range`, `revert_of_revert_of_invalidate_reapplies_invalidate`, `revert_invalidate_restores_open_range`, `revert_keyed_later_start_drops_abutment`, `revert_keyed_rebuild_recomputes_abutment`, `revert_of_revert_conflicting_invalidate_is_revert_conflict`, `revert_of_revert_duplicate_keyed_start_is_revert_conflict`, `replay_matches_facts_property`, `replay::tests`, and `palace_error_codes_match_q3` pass under plain `cargo test` at the repository root. S14's suffix includes steps 11–19, and steps 15 and 19 return `revert_conflict`. S9 and S10 still pass. S8, S11, and S12 still fail on `todo!("historical recall")`. `current_state_recall_uses_facts_lookup_index` still passes. The suite as a whole is still non-zero. Do not set `PALACE_TEST_POSTGRES_URL` and do not pass feature flags.
 
 ### Task 6. Replay recall below the log head
 **Role:** dev
@@ -367,10 +414,10 @@ WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND seq <= ?3
 ORDER BY subject, seq
 ```
 
-A NULL `subject`, a NULL `at`, a NULL `payload`, or an unknown `op` is `StoreUnavailable`. There is no partial result. `parse_op` is the op decoder. Each subject group is one `replay_pair` call. Memories are the replayed facts for which `held_at` is true. `recall` orders them by `valid_from` then `id`. `recall_all` orders them by `subject`, then `valid_from`, then `id`. Subject order is Rust `str` byte order. The result `as_of_seq` is the requested `n`, not the later head. `timeline` on every memory is `main`. This arm does not read `facts` for the memory list.
+A NULL `subject`, a NULL `at`, a NULL `payload`, or an unknown `op` is `StoreUnavailable`. There is no partial result. `parse_op` is the op decoder. Each subject group is one `replay_pair` call. Map both `ReplayError::Conflict` and `ReplayError::Unavailable` to `StoreUnavailable`. This read does not return `RevertConflict`. Memories are the replayed facts for which `held_at` is true. `recall` orders them by `valid_from` then `id`. `recall_all` orders them by `subject`, then `valid_from`, then `id`. Subject order is Rust `str` byte order. The result `as_of_seq` is the requested `n`, not the later head. `timeline` on every memory is `main`. This arm does not read `facts` for the memory list.
 
 `previous` and `earlier` for a historical `recall` come from the replayed facts. Unkeyed memories get `previous: None` and, when `with_previous` is true, `earlier: Some(empty)`. Keyed memories set `previous` from `previous_id` on that key's replayed facts, and when `with_previous` is true set `earlier` from `earlier_for` on those facts. `with_previous` false leaves `earlier: None` and still fills `previous`. `recall_all` never sets `with_previous`. Every historical `recall_all` memory has `earlier: None` and still has `previous` from `previous_id`.
 
 Keep every Task 1 test and assertion unchanged. Do not touch `schema.rs`, `replay.rs`, `chain.rs`, `canonical.rs`, `lib.rs`, `palace.rs`, `model.rs`, `cases.rs`, or `sqlite.rs`.
 
-Done when plain `cargo test` at the repository root exits 0 with no `--features` flag and without `PALACE_TEST_POSTGRES_URL` set. That is S1–S22, including the F2, F3, and F4 suites (S15), the property test (S14), the reproducibility test (S11), `canonical::tests` (S20), `replay::tests` (S21), the `previous_id` tests (S22), and `current_state_recall_uses_facts_lookup_index`.
+Done when plain `cargo test` at the repository root exits 0 with no `--features` flag and without `PALACE_TEST_POSTGRES_URL` set. That is S1–S24, including the F2, F3, and F4 suites (S15), the property test (S14), the reproducibility test (S11), `canonical::tests` (S20), `replay::tests` (S21), the `previous_id` tests (S22), S23, S24, and `current_state_recall_uses_facts_lookup_index`. A historical read that hits either `ReplayError` variant returns `StoreUnavailable`, not `revert_conflict`.
