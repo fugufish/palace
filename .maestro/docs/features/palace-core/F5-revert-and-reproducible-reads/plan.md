@@ -5,7 +5,7 @@
 
 ## Global constraints
 
-Normative sources: PRD section "F5. Revert and reproducible reads" at `483253dc9c1f6bb7548d9f7d9ba50ece154190c8`, `architecture.md` (Draft in this folder; the prior approval was `de7db8736e5afac02c799abbff26373607948fb1`), and `qa-plan.md` at `db33ae3163683838a1f6a340ca3f16462a5390f7` (Approved, scenarios S1–S22, all automated). Where this plan names a type, a signature, or SQL, those documents are exact; this plan only sequences the work. F4 (`Palace`, the SQLite backend, schema version 2, `plan_keyed_assert`, `plan_invalidate`, `earlier_for`, and `tests/conformance/`) is already on this branch and is the base F5 edits.
+Normative sources: PRD section "F5. Revert and reproducible reads" at `483253dc9c1f6bb7548d9f7d9ba50ece154190c8`, `architecture.md` at `dee2df6b4cd442fc6e2b29e98811861762afe517` (Approved), and `qa-plan.md` at `db33ae3163683838a1f6a340ca3f16462a5390f7` (Approved, scenarios S1–S22, all automated). Where this plan names a type, a signature, or SQL, those documents are exact; this plan only sequences the work. F4 (`Palace`, the SQLite backend, schema version 2, `plan_keyed_assert`, `plan_invalidate`, `earlier_for`, and `tests/conformance/`) is already on this branch and is the base F5 edits.
 
 F5 changes no user interface (`User-visible: no`, per architecture.md and the PRD). There is no UX document and no sign-off sheet. Every scenario is automated and non-user-facing (qa-plan S1–S22, column "User-facing" = n).
 
