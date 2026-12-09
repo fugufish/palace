@@ -26,8 +26,15 @@ pub(crate) fn earlier_for(facts: &[Fact], held_from: &Position, at: &Position) -
 ///
 /// Equal starts break ties by the greater id. `valid_to` is not read.
 pub(crate) fn previous_id(facts: &[Fact], held_from: &Position) -> Option<u64> {
-    let _ = (facts, held_from);
-    todo!("previous_id")
+    facts
+        .iter()
+        .filter(|fact| fact.valid_from < *held_from)
+        .max_by(|left, right| {
+            left.valid_from
+                .cmp(&right.valid_from)
+                .then(left.id.cmp(&right.id))
+        })
+        .map(|fact| fact.id)
 }
 
 #[cfg(test)]
