@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::chain::earlier_for;
+use crate::chain::{earlier_for, previous_id};
 use crate::error::PalaceError;
 use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
-use crate::replay::{LogEntry, ReplayError, inactive_seqs, replay_pair};
+use crate::replay::{LogEntry, ReplayError, ReplayedFact, held_at, inactive_seqs, replay_pair};
 use crate::slot::{KeyedAssertPlan, SlotFact, plan_keyed_assert};
 
 struct SqliteBackend(Mutex<Connection>);
@@ -86,6 +86,11 @@ const LOAD_PAIR_LOG: &str = "SELECT seq, op, target_seq, key, at, payload \
      FROM log \
      WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND subject = ?3 AND seq <= ?4 \
      ORDER BY seq";
+
+const LOAD_OBSERVER_LOG: &str = "SELECT subject, seq, op, target_seq, key, at, payload \
+     FROM log \
+     WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND seq <= ?3 \
+     ORDER BY subject, seq";
 
 const DELETE_PAIR_FACTS: &str =
     "DELETE FROM facts WHERE world = ?1 AND timeline = 'main' AND observer = ?2 AND subject = ?3";
@@ -585,6 +590,178 @@ fn load_pair_log(
         .collect()
 }
 
+fn load_observer_log(
+    conn: &Connection,
+    world: &str,
+    observer: &str,
+    seq: i64,
+) -> Result<Vec<(String, LogEntry)>, PalaceError> {
+    let mut stmt = conn.prepare(LOAD_OBSERVER_LOG).map_err(map)?;
+    let rows = stmt
+        .query_map(params![world, observer, seq], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
+                row.get::<_, Option<Vec<u8>>>(6)?,
+            ))
+        })
+        .map_err(map)?;
+    collect_query(rows)?
+        .into_iter()
+        .map(|(subject, seq, op, target_seq, key, at, payload)| {
+            let Some(subject) = subject.filter(|value| !value.is_empty()) else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            let Some(at) = at else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            let Some(payload) = payload else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            if key.as_deref().is_some_and(str::is_empty) {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            Ok((
+                subject,
+                LogEntry {
+                    seq: u64_from_i64(seq)?,
+                    op: parse_op(&op)?,
+                    target_seq: target_seq.map(u64_from_i64).transpose()?,
+                    key,
+                    at: stored_position(&at)?,
+                    payload,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn replay_for_read(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, PalaceError> {
+    match replay_pair(entries) {
+        Ok(facts) => Ok(facts),
+        Err(ReplayError::Conflict | ReplayError::Unavailable) => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+fn previous_and_earlier(
+    fact: &ReplayedFact,
+    slots: &HashMap<String, Vec<Fact>>,
+    at: &Position,
+    with_previous: bool,
+) -> (Option<u64>, Option<Vec<Fact>>) {
+    let Some(key) = fact.key.as_deref() else {
+        let earlier = if with_previous {
+            Some(Vec::new())
+        } else {
+            None
+        };
+        return (None, earlier);
+    };
+    let slot = slots.get(key).map(Vec::as_slice).unwrap_or(&[]);
+    let previous = previous_id(slot, &fact.valid_from);
+    let earlier = if with_previous {
+        Some(earlier_for(slot, &fact.valid_from, at))
+    } else {
+        None
+    };
+    (previous, earlier)
+}
+
+fn memories_from_replay(
+    subject: &str,
+    facts: &[ReplayedFact],
+    at: &Position,
+    with_previous: bool,
+) -> Vec<Memory> {
+    let mut slots: HashMap<String, Vec<Fact>> = HashMap::new();
+    for fact in facts {
+        if let Some(key) = &fact.key {
+            slots.entry(key.clone()).or_default().push(Fact {
+                id: fact.id,
+                key: Some(key.clone()),
+                payload: fact.payload.clone(),
+                valid_from: fact.valid_from.clone(),
+                valid_to: fact.valid_to.clone(),
+            });
+        }
+    }
+    let mut memories: Vec<Memory> = facts
+        .iter()
+        .filter(|fact| held_at(&fact.valid_from, &fact.valid_to, at))
+        .map(|fact| {
+            let (previous, earlier) = previous_and_earlier(fact, &slots, at, with_previous);
+            Memory {
+                id: fact.id,
+                subject: subject.to_string(),
+                key: fact.key.clone(),
+                timeline: "main".to_string(),
+                payload: fact.payload.clone(),
+                valid_from: fact.valid_from.clone(),
+                valid_to: fact.valid_to.clone(),
+                previous,
+                earlier,
+            }
+        })
+        .collect();
+    memories.sort_by(|left, right| {
+        left.valid_from
+            .cmp(&right.valid_from)
+            .then(left.id.cmp(&right.id))
+    });
+    memories
+}
+
+fn recall_replayed(
+    conn: &Connection,
+    request: &RecallRequest,
+    n: u64,
+) -> Result<Vec<Memory>, PalaceError> {
+    let seq = i64::try_from(n).map_err(|_| PalaceError::StoreUnavailable)?;
+    let entries = load_pair_log(
+        conn,
+        &request.world,
+        &request.observer,
+        &request.subject,
+        seq,
+    )?;
+    let facts = replay_for_read(&entries)?;
+    Ok(memories_from_replay(
+        &request.subject,
+        &facts,
+        &request.at,
+        request.with_previous,
+    ))
+}
+
+fn recall_all_replayed(
+    conn: &Connection,
+    request: &RecallAllRequest,
+    n: u64,
+) -> Result<Vec<Memory>, PalaceError> {
+    let seq = i64::try_from(n).map_err(|_| PalaceError::StoreUnavailable)?;
+    let rows = load_observer_log(conn, &request.world, &request.observer, seq)?;
+    let mut groups: HashMap<String, Vec<LogEntry>> = HashMap::new();
+    for (subject, entry) in rows {
+        groups.entry(subject).or_default().push(entry);
+    }
+    let mut memories = Vec::new();
+    for (subject, entries) in groups {
+        let facts = replay_for_read(&entries)?;
+        memories.extend(memories_from_replay(&subject, &facts, &request.at, false));
+    }
+    memories.sort_by(|left, right| {
+        left.subject
+            .cmp(&right.subject)
+            .then(left.valid_from.cmp(&right.valid_from))
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(memories)
+}
+
 fn keyed_plan(
     conn: &Connection,
     request: &AssertRequest,
@@ -698,22 +875,25 @@ fn attach_earlier(
 }
 
 // `n` is compared as `u64`, so a value above `i64::MAX` and above the head is
-// `SeqOutOfRange`. `Some(0)` skips the facts and log queries.
+// `SeqOutOfRange`. `Some(0)` skips the facts and log queries. `Some(n)` below
+// the head returns that `n` so the caller replays; `None` and `n == head`
+// return the head and read `facts`.
 fn resolve_as_of(requested: Option<u64>, head: u64) -> Result<u64, PalaceError> {
     match requested {
         Some(n) if n > head => Err(PalaceError::SeqOutOfRange),
         Some(0) => Ok(0),
-        Some(n) if n < head => todo!("historical recall"),
         Some(n) => Ok(n),
         None => Ok(head),
     }
 }
 
 fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
-    let head = head_seq(conn, &request.world)?;
-    let as_of = resolve_as_of(request.as_of_seq, u64_from_i64(head)?)?;
+    let head = u64_from_i64(head_seq(conn, &request.world)?)?;
+    let as_of = resolve_as_of(request.as_of_seq, head)?;
     let memories = if as_of == 0 {
         Vec::new()
+    } else if request.as_of_seq.is_some_and(|n| n < head) {
+        recall_replayed(conn, request, as_of)?
     } else {
         let mut stmt = conn.prepare(RECALL_QUERY).map_err(map)?;
         let at = request.at.to_bytes();
@@ -758,10 +938,12 @@ fn recall_all_in(
     conn: &Connection,
     request: &RecallAllRequest,
 ) -> Result<RecallAllResult, PalaceError> {
-    let head = head_seq(conn, &request.world)?;
-    let as_of = resolve_as_of(request.as_of_seq, u64_from_i64(head)?)?;
+    let head = u64_from_i64(head_seq(conn, &request.world)?)?;
+    let as_of = resolve_as_of(request.as_of_seq, head)?;
     let memories = if as_of == 0 {
         Vec::new()
+    } else if request.as_of_seq.is_some_and(|n| n < head) {
+        recall_all_replayed(conn, request, as_of)?
     } else {
         let mut stmt = conn.prepare(RECALL_ALL_QUERY).map_err(map)?;
         let at = request.at.to_bytes();
@@ -919,7 +1101,9 @@ fn history_in(conn: &Connection, request: &HistoryRequest) -> Result<HistoryResu
 #[cfg(test)]
 mod tests {
     use super::RECALL_QUERY;
-    use crate::{AssertRequest, Palace, PalaceError, Position, RecallRequest, RecallResult};
+    use crate::{
+        AssertRequest, Palace, PalaceError, Position, RecallAllRequest, RecallRequest, RecallResult,
+    };
 
     fn recall_at(palace: &Palace, at: &[i64]) -> RecallResult {
         palace
@@ -1008,6 +1192,117 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error, PalaceError::StoreUnavailable);
+    }
+
+    fn assert_unkeyed(palace: &Palace, subject: &str, at: i64, payload: &str) {
+        palace
+            .assert(AssertRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                subject: subject.to_string(),
+                key: None,
+                at: Position::from_slice(&[at]),
+                payload: payload.as_bytes().to_vec(),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn historical_recall_all_matches_recorded_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let palace = Palace::open_sqlite(&path).unwrap();
+        for (subject, at, payload) in [
+            ("moiraine", 3, "m3"),
+            ("lan", 2, "l2"),
+            ("lan", 1, "l1"),
+            ("lan", 1, "l1b"),
+            ("alanna", 4, "a4"),
+        ] {
+            assert_unkeyed(&palace, subject, at, payload);
+        }
+        let recorded = palace
+            .recall_all(RecallAllRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                at: Position::from_slice(&[4]),
+                as_of_seq: None,
+            })
+            .unwrap();
+        assert_unkeyed(&palace, "moiraine", 9, "later");
+
+        let historical = palace
+            .recall_all(RecallAllRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                at: Position::from_slice(&[4]),
+                as_of_seq: Some(recorded.as_of_seq),
+            })
+            .unwrap();
+        assert_eq!(historical, recorded);
+    }
+
+    #[test]
+    fn historical_recall_maps_replay_conflict_to_store_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let palace = Palace::open_sqlite(&path).unwrap();
+        for at in 1..=3 {
+            assert_unkeyed(&palace, "moiraine", at, "x");
+        }
+        let at = Position::from_slice(&[1]).to_bytes();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE log SET key = 'trust', at = ?1 WHERE seq IN (1, 2)",
+                rusqlite::params![at],
+            )
+            .unwrap();
+        assert_eq!(updated, 2);
+        drop(conn);
+
+        let error = palace
+            .recall(RecallRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                subject: "moiraine".to_string(),
+                at: Position::from_slice(&[1]),
+                with_previous: true,
+                as_of_seq: Some(2),
+            })
+            .unwrap_err();
+        assert_eq!(error, PalaceError::StoreUnavailable);
+        assert_ne!(error, PalaceError::RevertConflict);
+    }
+
+    #[test]
+    fn historical_recall_all_maps_replay_unavailable_to_store_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let palace = Palace::open_sqlite(&path).unwrap();
+        for at in 1..=3 {
+            assert_unkeyed(&palace, "moiraine", at, "x");
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE log SET op = 'revert', target_seq = NULL WHERE seq = 2",
+                [],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+        drop(conn);
+
+        let error = palace
+            .recall_all(RecallAllRequest {
+                world: "wheel-of-time".to_string(),
+                observer: "rand".to_string(),
+                at: Position::from_slice(&[1]),
+                as_of_seq: Some(2),
+            })
+            .unwrap_err();
+        assert_eq!(error, PalaceError::StoreUnavailable);
+        assert_ne!(error, PalaceError::RevertConflict);
     }
 
     #[test]
