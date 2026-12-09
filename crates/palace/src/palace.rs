@@ -50,6 +50,15 @@ impl Palace {
     }
 
     /// Undoes one log entry and returns the new sequence number.
+    ///
+    /// # Errors
+    ///
+    /// - `revert_target_missing` when `world` has no log entry at `seq`.
+    /// - `revert_target_inactive` when that entry is already undone.
+    /// - `revert_conflict` when the revert conflicts with later entries.
+    ///   Nothing is appended.
+    /// - `empty_argument` when `world` is empty.
+    /// - `store_unavailable` when the store cannot complete the revert.
     pub fn revert(&self, request: RevertRequest) -> Result<RevertResult, PalaceError> {
         self.backend.revert(&request)
     }

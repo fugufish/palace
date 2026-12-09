@@ -46,6 +46,77 @@ drop(store);
 let _ = std::fs::remove_file(&path);
 ```
 
+Record one unkeyed memory, keep the sequence `recall` reports, and undo that assert with `revert`. A later `recall` at the recorded sequence still returns the reverted payload. A recall that omits the sequence sees that the memory is gone.
+
+```rust
+use palace::{AssertRequest, Palace, Position, RecallRequest, RevertRequest};
+
+let path = std::env::temp_dir().join(format!(
+    "palace-readme-revert-{}-{}.sqlite3",
+    std::process::id(),
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos()
+));
+let _ = std::fs::remove_file(&path);
+let store = Palace::open_sqlite(&path).expect("open sqlite store");
+let at = Position::from_slice(&[1]);
+let payload = b"p".to_vec();
+let asserted = store
+    .assert(AssertRequest {
+        world: "wheel-of-time".to_string(),
+        observer: "rand".to_string(),
+        subject: "moiraine".to_string(),
+        key: None,
+        at: at.clone(),
+        payload: payload.clone(),
+    })
+    .expect("assert");
+let recorded = store
+    .recall(RecallRequest {
+        world: "wheel-of-time".to_string(),
+        observer: "rand".to_string(),
+        subject: "moiraine".to_string(),
+        at: at.clone(),
+        with_previous: false,
+        as_of_seq: None,
+    })
+    .expect("recall");
+let as_of = recorded.as_of_seq;
+store
+    .revert(RevertRequest {
+        world: "wheel-of-time".to_string(),
+        seq: asserted.seq,
+    })
+    .expect("revert");
+let again = store
+    .recall(RecallRequest {
+        world: "wheel-of-time".to_string(),
+        observer: "rand".to_string(),
+        subject: "moiraine".to_string(),
+        at: at.clone(),
+        with_previous: false,
+        as_of_seq: Some(as_of),
+    })
+    .expect("recall at recorded sequence");
+assert_eq!(again.as_of_seq, as_of);
+assert_eq!(again.memories[0].payload, payload);
+let current = store
+    .recall(RecallRequest {
+        world: "wheel-of-time".to_string(),
+        observer: "rand".to_string(),
+        subject: "moiraine".to_string(),
+        at,
+        with_previous: false,
+        as_of_seq: None,
+    })
+    .expect("current recall");
+assert!(current.memories.is_empty());
+drop(store);
+let _ = std::fs::remove_file(&path);
+```
+
 ## Licence
 
 MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

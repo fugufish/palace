@@ -75,7 +75,14 @@ pub struct RecallRequest {
     pub at: Position,
     /// When `true`, each memory includes its earlier facts.
     pub with_previous: bool,
-    /// Log sequence to read. `None` means the caller omitted it.
+    /// Log sequence to read.
+    ///
+    /// `None` reads current state. `Some(0)` returns no memories with result
+    /// `as_of_seq` 0. `Some(n)` with `n` past the log head returns
+    /// `seq_out_of_range`. `Some(head)` reads the facts cache exactly like
+    /// `None`. `Some(n)` with `n` below the head replays the log up to `n`,
+    /// honouring only reverts recorded by `n`, so a recorded `as_of_seq`
+    /// reproduces the earlier answer.
     pub as_of_seq: Option<u64>,
 }
 
@@ -107,7 +114,14 @@ pub struct RecallAllRequest {
     pub observer: String,
     /// Position at which held memories are selected.
     pub at: Position,
-    /// Log sequence to read. `None` means the caller omitted it.
+    /// Log sequence to read.
+    ///
+    /// `None` reads current state. `Some(0)` returns no memories with result
+    /// `as_of_seq` 0. `Some(n)` with `n` past the log head returns
+    /// `seq_out_of_range`. `Some(head)` reads the facts cache exactly like
+    /// `None`. `Some(n)` with `n` below the head replays the log up to `n`,
+    /// honouring only reverts recorded by `n`, so a recorded `as_of_seq`
+    /// reproduces the earlier answer.
     pub as_of_seq: Option<u64>,
 }
 
