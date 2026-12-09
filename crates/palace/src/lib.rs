@@ -15,6 +15,8 @@ mod model;
 mod palace;
 /// Ordered positions in a temporal memory graph.
 pub mod position;
+/// Pure replay of one observer-subject pair's log.
+mod replay;
 /// Pure plan for a keyed assert.
 mod slot;
 /// SQLite storage.
@@ -22,10 +24,12 @@ mod slot;
 mod sqlite;
 
 pub use error::PalaceError;
+#[doc(hidden)]
+pub use model::FactRow;
 pub use model::{
     AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
-    RecallRequest, RecallResult,
+    RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
 pub use palace::Palace;
 pub use position::Position;

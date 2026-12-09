@@ -11,6 +11,7 @@ rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3"
+proptest = "1.12"
 
 [features]
 default = ["sqlite"]

@@ -38,6 +38,7 @@ let recalled = store
         subject: "moiraine".to_string(),
         at,
         with_previous: false,
+        as_of_seq: None,
     })
     .expect("recall");
 assert_eq!(recalled.memories[0].payload, payload);

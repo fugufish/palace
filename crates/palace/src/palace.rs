@@ -1,16 +1,25 @@
 use crate::error::PalaceError;
 use crate::model::{
-    AssertRequest, AssertResult, HistoryRequest, HistoryResult, InvalidateRequest,
+    AssertRequest, AssertResult, FactRow, HistoryRequest, HistoryResult, InvalidateRequest,
     InvalidateResult, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
+    RevertRequest, RevertResult,
 };
 
 pub(crate) trait Backend: Send + Sync {
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError>;
     fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError>;
+    fn revert(&self, request: &RevertRequest) -> Result<RevertResult, PalaceError>;
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError>;
     fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError>;
     fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError>;
     fn worlds_rows(&self, world: &str) -> Result<i64, PalaceError>;
+    fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError>;
+    fn overwrite_fact_payload(
+        &self,
+        world: &str,
+        fact_id: u64,
+        payload: &[u8],
+    ) -> Result<(), PalaceError>;
 }
 
 /// A handle to one opened Palace store.
@@ -40,6 +49,11 @@ impl Palace {
         self.backend.invalidate(&request)
     }
 
+    /// Undoes one log entry and returns the new sequence number.
+    pub fn revert(&self, request: RevertRequest) -> Result<RevertResult, PalaceError> {
+        self.backend.revert(&request)
+    }
+
     /// Returns memories for one subject held at the requested position.
     pub fn recall(&self, request: RecallRequest) -> Result<RecallResult, PalaceError> {
         self.backend.recall(&request)
@@ -59,5 +73,22 @@ impl Palace {
     #[doc(hidden)]
     pub fn probe_worlds_rows(&self, world: &str) -> Result<i64, PalaceError> {
         self.backend.worlds_rows(world)
+    }
+
+    /// Not part of the stable API; used by the conformance suite.
+    #[doc(hidden)]
+    pub fn probe_fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError> {
+        self.backend.fact_rows(world)
+    }
+
+    /// Not part of the stable API; used by the conformance suite.
+    #[doc(hidden)]
+    pub fn probe_overwrite_fact_payload(
+        &self,
+        world: &str,
+        fact_id: u64,
+        payload: &[u8],
+    ) -> Result<(), PalaceError> {
+        self.backend.overwrite_fact_payload(world, fact_id, payload)
     }
 }

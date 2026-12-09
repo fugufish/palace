@@ -18,6 +18,22 @@ impl cases::Harness for Sqlite {
     fn worlds_rows(&self, palace: &palace::Palace, world: &str) -> i64 {
         palace.probe_worlds_rows(world).unwrap()
     }
+
+    fn fact_rows(&self, palace: &palace::Palace, world: &str) -> Vec<palace::FactRow> {
+        palace.probe_fact_rows(world).unwrap()
+    }
+
+    fn overwrite_fact_payload(
+        &self,
+        palace: &palace::Palace,
+        world: &str,
+        fact_id: u64,
+        payload: &[u8],
+    ) {
+        palace
+            .probe_overwrite_fact_payload(world, fact_id, payload)
+            .unwrap()
+    }
 }
 
 macro_rules! conformance_suite {
@@ -145,6 +161,78 @@ macro_rules! conformance_suite {
         #[test]
         fn invalidate_follows_position_order() {
             cases::invalidate_follows_position_order::<$harness>();
+        }
+        #[test]
+        fn revert_assert_hides_fact_and_keeps_history() {
+            cases::revert_assert_hides_fact_and_keeps_history::<$harness>();
+        }
+        #[test]
+        fn revert_of_revert_restores_assert() {
+            cases::revert_of_revert_restores_assert::<$harness>();
+        }
+        #[test]
+        fn revert_missing_target_leaves_log_unchanged() {
+            cases::revert_missing_target_leaves_log_unchanged::<$harness>();
+        }
+        #[test]
+        fn revert_inactive_target_leaves_log_unchanged() {
+            cases::revert_inactive_target_leaves_log_unchanged::<$harness>();
+        }
+        #[test]
+        fn invalidate_reverted_fact_is_fact_not_found() {
+            cases::invalidate_reverted_fact_is_fact_not_found::<$harness>();
+        }
+        #[test]
+        fn revert_assert_keeps_later_invalidate_in_history() {
+            cases::revert_assert_keeps_later_invalidate_in_history::<$harness>();
+        }
+        #[test]
+        fn revert_of_revert_reapplies_invalidate() {
+            cases::revert_of_revert_reapplies_invalidate::<$harness>();
+        }
+        #[test]
+        fn revert_invalidate_restores_open_range() {
+            cases::revert_invalidate_restores_open_range::<$harness>();
+        }
+        #[test]
+        fn revert_of_revert_of_invalidate_reapplies_invalidate() {
+            cases::revert_of_revert_of_invalidate_reapplies_invalidate::<$harness>();
+        }
+        #[test]
+        fn revert_keyed_later_start_drops_abutment() {
+            cases::revert_keyed_later_start_drops_abutment::<$harness>();
+        }
+        #[test]
+        fn revert_keyed_rebuild_recomputes_abutment() {
+            cases::revert_keyed_rebuild_recomputes_abutment::<$harness>();
+        }
+        #[test]
+        fn recall_as_of_ignores_later_writes_and_reverts() {
+            cases::recall_as_of_ignores_later_writes_and_reverts::<$harness>();
+        }
+        #[test]
+        fn recall_as_of_zero_is_empty() {
+            cases::recall_as_of_zero_is_empty::<$harness>();
+        }
+        #[test]
+        fn recall_as_of_past_head_is_seq_out_of_range() {
+            cases::recall_as_of_past_head_is_seq_out_of_range::<$harness>();
+        }
+        #[test]
+        fn recall_as_of_canonical_bytes_match_after_later_writes() {
+            cases::recall_as_of_canonical_bytes_match_after_later_writes::<$harness>();
+        }
+        #[test]
+        fn current_recall_sees_facts_payload_historical_sees_log() {
+            cases::current_recall_sees_facts_payload_historical_sees_log::<$harness>();
+        }
+        #[test]
+        fn restored_fact_invalidate_ends_range() {
+            cases::restored_fact_invalidate_ends_range::<$harness>();
+        }
+        #[test]
+        fn replay_matches_facts_property() {
+            cases::replay_matches_facts_property::<$harness>();
         }
     };
 }

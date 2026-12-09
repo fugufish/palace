@@ -11,9 +11,9 @@ use crate::chain::earlier_for;
 use crate::error::PalaceError;
 use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
-    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
+    AssertRequest, AssertResult, Fact, FactRow, HistoryEntry, HistoryRequest, HistoryResult,
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
-    RecallRequest, RecallResult,
+    RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
 use crate::palace::{Backend, Palace};
 use crate::position::Position;
@@ -136,6 +136,11 @@ impl Backend for SqliteBackend {
         with_immediate(&mut conn, |tx| insert_invalidate(tx, request))
     }
 
+    fn revert(&self, request: &RevertRequest) -> Result<RevertResult, PalaceError> {
+        let _ = request;
+        todo!("revert")
+    }
+
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
         require_non_empty("world", &request.world)?;
         require_non_empty("observer", &request.observer)?;
@@ -167,6 +172,21 @@ impl Backend for SqliteBackend {
             |row| row.get(0),
         )
         .map_err(map)
+    }
+
+    fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError> {
+        let _ = world;
+        todo!("fact_rows")
+    }
+
+    fn overwrite_fact_payload(
+        &self,
+        world: &str,
+        fact_id: u64,
+        payload: &[u8],
+    ) -> Result<(), PalaceError> {
+        let _ = (world, fact_id, payload);
+        todo!("overwrite_fact_payload")
     }
 }
 
@@ -648,6 +668,7 @@ mod tests {
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(at),
                 with_previous: false,
+                as_of_seq: None,
             })
             .unwrap()
     }
@@ -722,6 +743,7 @@ mod tests {
                 subject: "moiraine".to_string(),
                 at: Position::from_slice(&[1]),
                 with_previous: false,
+                as_of_seq: None,
             })
             .unwrap_err();
         assert_eq!(error, PalaceError::StoreUnavailable);

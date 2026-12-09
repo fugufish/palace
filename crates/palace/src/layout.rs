@@ -32,7 +32,7 @@ fn workspace_matches_f1_floor() {
     );
     assert_eq!(
         table_body(&package_manifest, "[dev-dependencies]"),
-        "tempfile = \"3\""
+        "tempfile = \"3\"\nproptest = \"1.12\""
     );
 
     let workspace_manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();

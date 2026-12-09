@@ -4,7 +4,11 @@
 //! Integration-test crate roots load submodules from `tests/`, so these paths point at the
 //! `conformance/` directory the suite lives in.
 
+#[path = "conformance/canonical.rs"]
+mod canonical;
 #[path = "conformance/cases.rs"]
 mod cases;
+#[path = "conformance/model_check.rs"]
+mod model_check;
 #[path = "conformance/sqlite.rs"]
 mod sqlite;

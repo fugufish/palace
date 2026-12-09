@@ -1,6 +1,6 @@
 use palace::{
-    AssertRequest, AssertResult, Fact, HistoryRequest, InvalidateRequest, Memory, Op, Palace,
-    PalaceError, Position, RecallAllRequest, RecallRequest,
+    AssertRequest, AssertResult, Fact, FactRow, HistoryRequest, InvalidateRequest, Memory, Op,
+    Palace, PalaceError, Position, RecallAllRequest, RecallRequest, RevertRequest,
 };
 
 const WORLD: &str = "wheel-of-time";
@@ -9,6 +9,8 @@ pub trait Harness {
     fn new() -> Self;
     fn open(&self) -> Palace;
     fn worlds_rows(&self, palace: &Palace, world: &str) -> i64;
+    fn fact_rows(&self, palace: &Palace, world: &str) -> Vec<FactRow>;
+    fn overwrite_fact_payload(&self, palace: &Palace, world: &str, fact_id: u64, payload: &[u8]);
 }
 
 pub fn reopen_is_idempotent<H: Harness>() {
@@ -1211,6 +1213,712 @@ pub fn invalidate_follows_position_order<H: Harness>() {
     assert_eq!(entry.at, position(&[2, 5]));
 }
 
+pub fn revert_assert_hides_fact_and_keeps_history<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    assert_eq!(asserted.fact_id, 1);
+    assert_eq!(asserted.seq, 1);
+
+    let before = unix_millis();
+    let reverted = palace.revert(revert(WORLD, 1)).unwrap();
+    let after = unix_millis();
+    assert_eq!(reverted.seq, 2);
+
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert!(recall.memories.is_empty());
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.as_of_seq, 2);
+    assert_eq!(history.entries.len(), 2);
+    let assert_entry = &history.entries[0];
+    assert_eq!(assert_entry.op, Op::Assert);
+    assert_eq!(assert_entry.target_seq, None);
+    assert_eq!(assert_entry.at, position(&[1]));
+    assert_eq!(assert_entry.payload, b"trust");
+    let revert_entry = &history.entries[1];
+    assert_eq!(revert_entry.seq, 2);
+    assert_eq!(revert_entry.op, Op::Revert);
+    assert_eq!(revert_entry.target_seq, Some(1));
+    assert_eq!(revert_entry.at, position(&[1]));
+    assert_eq!(revert_entry.payload, b"");
+    assert_eq!(revert_entry.key, None);
+    assert_eq!(revert_entry.observer, "rand");
+    assert_eq!(revert_entry.subject, "moiraine");
+    assert_eq!(revert_entry.timeline, "main");
+    assert!(
+        (before..=after).contains(&revert_entry.recorded_at),
+        "recorded_at {} outside {before}..={after}",
+        revert_entry.recorded_at
+    );
+    assert_eq!(harness.worlds_rows(&palace, WORLD), 1);
+}
+
+pub fn revert_of_revert_restores_assert<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    palace.revert(revert(WORLD, 1)).unwrap();
+    let restored = palace.revert(revert(WORLD, 2)).unwrap();
+    assert_eq!(restored.seq, 3);
+
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(recall.memories.len(), 1);
+    assert_eq!(recall.memories[0].id, 1);
+    assert_eq!(recall.memories[0].payload, b"trust");
+    assert_eq!(recall.memories[0].valid_to, None);
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries.len(), 3);
+    let revert_entry = &history.entries[2];
+    assert_eq!(revert_entry.op, Op::Revert);
+    assert_eq!(revert_entry.target_seq, Some(2));
+    assert_eq!(revert_entry.observer, history.entries[1].observer);
+    assert_eq!(revert_entry.subject, history.entries[1].subject);
+    assert_eq!(revert_entry.key, history.entries[1].key);
+    assert_eq!(revert_entry.at, history.entries[1].at);
+}
+
+pub fn revert_missing_target_leaves_log_unchanged<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let missing = palace.revert(revert(WORLD, 1)).unwrap_err();
+    assert_eq!(missing, PalaceError::RevertTargetMissing);
+    assert_eq!(missing.code(), "revert_target_missing");
+    assert_eq!(harness.worlds_rows(&palace, WORLD), 0);
+
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    assert_eq!(asserted.seq, 1);
+
+    let other = palace.revert(revert("other", 1)).unwrap_err();
+    assert_eq!(other, PalaceError::RevertTargetMissing);
+    assert_eq!(other.code(), "revert_target_missing");
+    assert_eq!(harness.worlds_rows(&palace, "other"), 0);
+    let head = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(head.as_of_seq, 1);
+
+    for seq in [0, 99] {
+        let error = palace.revert(revert(WORLD, seq)).unwrap_err();
+        assert_eq!(error, PalaceError::RevertTargetMissing);
+        assert_eq!(error.code(), "revert_target_missing");
+    }
+    let head = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(head.as_of_seq, 1);
+    assert_eq!(head.entries.len(), 1);
+}
+
+pub fn revert_inactive_target_leaves_log_unchanged<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    palace.revert(revert(WORLD, 1)).unwrap();
+
+    let history_after = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history_after.as_of_seq, 2);
+    assert_eq!(history_after.entries.len(), 2);
+    let recall_after = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert!(recall_after.memories.is_empty());
+
+    let error = palace.revert(revert(WORLD, 1)).unwrap_err();
+    assert_eq!(error, PalaceError::RevertTargetInactive);
+    assert_eq!(error.code(), "revert_target_inactive");
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.as_of_seq, history_after.as_of_seq);
+    assert_eq!(history.entries.len(), history_after.entries.len());
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(recall.memories, recall_after.memories);
+}
+
+pub fn invalidate_reverted_fact_is_fact_not_found<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    palace.revert(revert(WORLD, asserted.seq)).unwrap();
+
+    let error = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap_err();
+    assert_eq!(error, PalaceError::FactNotFound);
+    assert_eq!(error.code(), "fact_not_found");
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(history.as_of_seq, 2);
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert!(recall.memories.is_empty());
+}
+
+pub fn revert_assert_keeps_later_invalidate_in_history<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    assert_eq!(asserted.seq, 1);
+    let invalidated = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    assert_eq!(invalidated.seq, 2);
+    let reverted = palace.revert(revert(WORLD, 1)).unwrap();
+    assert_eq!(reverted.seq, 3);
+
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert!(recall.memories.is_empty());
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries.len(), 3);
+    let invalidate_entry = history
+        .entries
+        .iter()
+        .find(|entry| entry.op == Op::Invalidate)
+        .expect("invalidate entry");
+    assert_eq!(invalidate_entry.at, position(&[5]));
+    assert_eq!(invalidate_entry.target_seq, Some(1));
+    let revert_entry = history
+        .entries
+        .iter()
+        .find(|entry| entry.op == Op::Revert)
+        .expect("revert entry");
+    assert_eq!(revert_entry.target_seq, Some(1));
+}
+
+pub fn revert_of_revert_reapplies_invalidate<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    palace.revert(revert(WORLD, 1)).unwrap();
+    let restored = palace.revert(revert(WORLD, 3)).unwrap();
+    assert_eq!(restored.seq, 4);
+
+    let at_start = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(at_start.memories.len(), 1);
+    assert_eq!(at_start.memories[0].id, 1);
+    assert_eq!(at_start.memories[0].payload, b"trust");
+    assert_eq!(at_start.memories[0].valid_to, Some(position(&[5])));
+    let at_end = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert!(at_end.memories.is_empty());
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries.len(), 4);
+}
+
+pub fn revert_invalidate_restores_open_range<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    let invalidated = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    let reverted = palace.revert(revert(WORLD, invalidated.seq)).unwrap();
+
+    for at in [&[1][..], &[5]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        assert_eq!(recall.memories.len(), 1);
+        assert_eq!(recall.memories[0].id, asserted.fact_id);
+        assert_eq!(recall.memories[0].valid_to, None);
+    }
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert!(
+        history
+            .entries
+            .iter()
+            .any(|entry| entry.op == Op::Invalidate && entry.seq == invalidated.seq)
+    );
+    let revert_entry = history
+        .entries
+        .iter()
+        .find(|entry| entry.seq == reverted.seq)
+        .expect("revert entry");
+    assert_eq!(revert_entry.op, Op::Revert);
+    assert_eq!(revert_entry.target_seq, Some(invalidated.seq));
+    assert_eq!(revert_entry.at, position(&[5]));
+}
+
+pub fn revert_of_revert_of_invalidate_reapplies_invalidate<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    assert_eq!(asserted.seq, 1);
+    let invalidated = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    assert_eq!(invalidated.seq, 2);
+    let restored = palace.revert(revert(WORLD, 2)).unwrap();
+    assert_eq!(restored.seq, 3);
+
+    for at in [&[1][..], &[5]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        assert_eq!(recall.memories.len(), 1);
+        assert_eq!(recall.memories[0].id, asserted.fact_id);
+        assert_eq!(recall.memories[0].valid_to, None);
+    }
+
+    let reapplied = palace.revert(revert(WORLD, 3)).unwrap();
+    assert_eq!(reapplied.seq, 4);
+    let at_start = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(at_start.memories.len(), 1);
+    assert_eq!(at_start.memories[0].id, asserted.fact_id);
+    assert_eq!(at_start.memories[0].payload, b"trust");
+    assert_eq!(at_start.memories[0].valid_to, Some(position(&[5])));
+    let at_end = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert!(at_end.memories.is_empty());
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries.len(), 4);
+    let outer = &history.entries[3];
+    assert_eq!(outer.op, Op::Revert);
+    assert_eq!(outer.target_seq, Some(3));
+    assert_eq!(outer.at, position(&[5]));
+    assert_eq!(outer.key, None);
+    assert_eq!(outer.payload, b"");
+    assert_eq!(outer.observer, "rand");
+    assert_eq!(outer.subject, "moiraine");
+}
+
+pub fn revert_keyed_later_start_drops_abutment<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let later = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[9], b"later"))
+        .unwrap();
+    let earlier = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[5], b"earlier"))
+        .unwrap();
+    let before = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert_eq!(
+        memory_by_id(&before.memories, earlier.fact_id).valid_to,
+        Some(position(&[9]))
+    );
+
+    palace.revert(revert(WORLD, later.seq)).unwrap();
+
+    for at in [&[5][..], &[9], &[10], &[9, 1]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        assert_eq!(recall.memories.len(), 1);
+        assert_eq!(recall.memories[0].id, earlier.fact_id);
+        assert_eq!(recall.memories[0].valid_from, position(&[5]));
+        assert_eq!(recall.memories[0].valid_to, None);
+        assert!(
+            recall
+                .memories
+                .iter()
+                .all(|memory| memory.id != later.fact_id)
+        );
+    }
+}
+
+pub fn revert_keyed_rebuild_recomputes_abutment<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let trust_start = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[1], b"t1"))
+        .unwrap();
+    let trust_later = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[9], b"t9"))
+        .unwrap();
+    let trust_middle = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[5], b"t5"))
+        .unwrap();
+    palace.revert(revert(WORLD, trust_middle.seq)).unwrap();
+
+    for at in [&[1][..], &[5]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        let trust = memories_with_key(&recall.memories, "trust");
+        assert_eq!(trust.len(), 1);
+        assert_eq!(trust[0].id, trust_start.fact_id);
+        assert_eq!(trust[0].valid_from, position(&[1]));
+        assert_eq!(trust[0].valid_to, Some(position(&[9])));
+    }
+    let at_nine = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[9]))
+        .unwrap();
+    let trust = memories_with_key(&at_nine.memories, "trust");
+    assert_eq!(trust.len(), 1);
+    assert_eq!(trust[0].id, trust_later.fact_id);
+    assert_eq!(trust[0].valid_to, None);
+    assert!(trust.iter().all(|memory| memory.id != trust_middle.fact_id));
+
+    let oath_start = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "oath", &[1], b"o1"))
+        .unwrap();
+    let oath_invalidate = palace
+        .invalidate(invalidate(WORLD, oath_start.fact_id, &[5]))
+        .unwrap();
+    let oath_later = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "oath", &[7], b"o7"))
+        .unwrap();
+
+    let before_five = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert!(memories_with_key(&before_five.memories, "oath").is_empty());
+    let before_seven = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[7]))
+        .unwrap();
+    let oath_at_seven = memories_with_key(&before_seven.memories, "oath");
+    assert_eq!(oath_at_seven.len(), 1);
+    assert_eq!(oath_at_seven[0].id, oath_later.fact_id);
+
+    palace.revert(revert(WORLD, oath_invalidate.seq)).unwrap();
+
+    for at in [&[1][..], &[5], &[6]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        let oath = memories_with_key(&recall.memories, "oath");
+        assert_eq!(oath.len(), 1);
+        assert_eq!(oath[0].id, oath_start.fact_id);
+        assert_eq!(oath[0].valid_from, position(&[1]));
+        assert_eq!(oath[0].valid_to, Some(position(&[7])));
+    }
+    let at_seven = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[7]))
+        .unwrap();
+    let oath = memories_with_key(&at_seven.memories, "oath");
+    assert_eq!(oath.len(), 1);
+    assert_eq!(oath[0].id, oath_later.fact_id);
+    assert_eq!(oath[0].valid_to, None);
+}
+
+pub fn recall_as_of_ignores_later_writes_and_reverts<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let fact_a = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"A"))
+        .unwrap();
+    assert_eq!(fact_a.seq, 1);
+    let fact_b = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"B"))
+        .unwrap();
+    assert_eq!(fact_b.seq, 2);
+    let reverted = palace.revert(revert(WORLD, fact_a.seq)).unwrap();
+    assert_eq!(reverted.seq, 3);
+
+    let current = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(current.as_of_seq, 3);
+    assert_eq!(current.memories.len(), 1);
+    assert_eq!(current.memories[0].id, fact_b.fact_id);
+    assert_eq!(current.memories[0].payload, b"B");
+
+    let historical = palace
+        .recall(recall_as_of(WORLD, "rand", "moiraine", &[1], 1))
+        .unwrap();
+    assert_eq!(historical.as_of_seq, 1);
+    assert_eq!(historical.memories.len(), 1);
+    assert_eq!(historical.memories[0].id, fact_a.fact_id);
+    assert_eq!(historical.memories[0].payload, b"A");
+
+    let all = palace
+        .recall_all(recall_all_as_of(WORLD, "rand", &[1], 1))
+        .unwrap();
+    assert_eq!(all.as_of_seq, 1);
+    assert_eq!(all.memories.len(), 1);
+    assert_eq!(all.memories[0].id, fact_a.fact_id);
+    assert_eq!(all.memories[0].payload, b"A");
+}
+
+pub fn recall_as_of_zero_is_empty<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+
+    let recall = palace
+        .recall(recall_as_of(WORLD, "rand", "moiraine", &[1], 0))
+        .unwrap();
+    assert_eq!(recall.as_of_seq, 0);
+    assert_eq!(recall.memories.len(), 0);
+    assert_eq!(harness.worlds_rows(&palace, WORLD), 1);
+
+    let all = palace
+        .recall_all(recall_all_as_of(WORLD, "rand", &[1], 0))
+        .unwrap();
+    assert_eq!(all.as_of_seq, 0);
+    assert_eq!(all.memories.len(), 0);
+
+    let empty = palace
+        .recall(recall_as_of("other", "rand", "moiraine", &[1], 0))
+        .unwrap();
+    assert_eq!(empty.as_of_seq, 0);
+    assert_eq!(empty.memories.len(), 0);
+    assert_eq!(harness.worlds_rows(&palace, "other"), 0);
+    let empty_all = palace
+        .recall_all(recall_all_as_of("other", "rand", &[1], 0))
+        .unwrap();
+    assert_eq!(empty_all.as_of_seq, 0);
+    assert_eq!(empty_all.memories.len(), 0);
+}
+
+pub fn recall_as_of_past_head_is_seq_out_of_range<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+
+    let recall = palace.recall(recall_as_of(WORLD, "rand", "moiraine", &[1], 2));
+    assert_eq!(
+        recall
+            .as_ref()
+            .map(|result| result.as_of_seq)
+            .map_err(|error| *error),
+        Err(PalaceError::SeqOutOfRange)
+    );
+    assert_eq!(recall.unwrap_err().code(), "seq_out_of_range");
+
+    let all = palace.recall_all(recall_all_as_of(WORLD, "rand", &[1], 2));
+    assert_eq!(
+        all.as_ref()
+            .map(|result| result.as_of_seq)
+            .map_err(|error| *error),
+        Err(PalaceError::SeqOutOfRange)
+    );
+    assert_eq!(all.unwrap_err().code(), "seq_out_of_range");
+
+    let head = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(head.as_of_seq, 1);
+    assert_eq!(head.entries.len(), 1);
+    assert_eq!(harness.worlds_rows(&palace, WORLD), 1);
+
+    let empty = palace.recall(recall_as_of("other", "rand", "moiraine", &[1], 1));
+    assert_eq!(
+        empty
+            .as_ref()
+            .map(|result| result.as_of_seq)
+            .map_err(|error| *error),
+        Err(PalaceError::SeqOutOfRange)
+    );
+    assert_eq!(empty.unwrap_err().code(), "seq_out_of_range");
+    let empty_all = palace.recall_all(recall_all_as_of("other", "rand", &[1], 1));
+    assert_eq!(
+        empty_all
+            .as_ref()
+            .map(|result| result.as_of_seq)
+            .map_err(|error| *error),
+        Err(PalaceError::SeqOutOfRange)
+    );
+    assert_eq!(harness.worlds_rows(&palace, "other"), 0);
+}
+
+pub fn recall_as_of_canonical_bytes_match_after_later_writes<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let at_one = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[1], b"a"))
+        .unwrap();
+    palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[3], b"b"))
+        .unwrap();
+    let at_five = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[5], b"c"))
+        .unwrap();
+
+    let with_previous = palace
+        .recall(recall_with_previous(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    let with_bytes = super::canonical::encode_recall(&with_previous);
+    let without = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert!(
+        without
+            .memories
+            .iter()
+            .all(|memory| memory.earlier.is_none())
+    );
+    let without_bytes = super::canonical::encode_recall(&without);
+    let recorded = with_previous.as_of_seq;
+
+    palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[5], b"later"))
+        .unwrap();
+    palace
+        .invalidate(invalidate(WORLD, at_five.fact_id, &[9]))
+        .unwrap();
+    palace.revert(revert(WORLD, at_one.seq)).unwrap();
+
+    let mut again_with = recall_with_previous(WORLD, "rand", "moiraine", &[5]);
+    again_with.as_of_seq = Some(recorded);
+    let again_with = palace.recall(again_with).unwrap();
+    assert_eq!(again_with, with_previous);
+    assert_eq!(again_with.as_of_seq, with_previous.as_of_seq);
+    assert_eq!(super::canonical::encode_recall(&again_with), with_bytes);
+
+    let mut again_without = recall_request(WORLD, "rand", "moiraine", &[5]);
+    again_without.as_of_seq = Some(recorded);
+    let again_without = palace.recall(again_without).unwrap();
+    assert_eq!(again_without, without);
+    assert!(
+        again_without
+            .memories
+            .iter()
+            .all(|memory| memory.earlier.is_none())
+    );
+    assert_eq!(
+        super::canonical::encode_recall(&again_without),
+        without_bytes
+    );
+}
+
+pub fn current_recall_sees_facts_payload_historical_sees_log<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let first = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"p"))
+        .unwrap();
+    assert_eq!(first.seq, 1);
+    let second = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"other"))
+        .unwrap();
+    assert_eq!(second.seq, 2);
+    harness.overwrite_fact_payload(&palace, WORLD, first.fact_id, b"q");
+
+    let omitted = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    let at_head = palace
+        .recall(recall_as_of(WORLD, "rand", "moiraine", &[1], 2))
+        .unwrap();
+    let historical = palace
+        .recall(recall_as_of(WORLD, "rand", "moiraine", &[1], 1))
+        .unwrap();
+    assert_eq!(memory_by_id(&omitted.memories, first.fact_id).payload, b"q");
+    assert_eq!(memory_by_id(&at_head.memories, first.fact_id).payload, b"q");
+    assert_eq!(
+        memory_by_id(&historical.memories, first.fact_id).payload,
+        b"p"
+    );
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.entries[0].payload, b"p");
+}
+
+pub fn restored_fact_invalidate_ends_range<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    palace.revert(revert(WORLD, asserted.seq)).unwrap();
+    palace.revert(revert(WORLD, 2)).unwrap();
+    let invalidated = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    assert_eq!(invalidated.seq, 4);
+
+    let at_start = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[1]))
+        .unwrap();
+    assert_eq!(at_start.memories.len(), 1);
+    assert_eq!(at_start.memories[0].id, asserted.fact_id);
+    assert_eq!(at_start.memories[0].valid_to, Some(position(&[5])));
+    assert!(
+        palace
+            .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+            .unwrap()
+            .memories
+            .is_empty()
+    );
+    assert!(
+        palace
+            .recall(recall_request(WORLD, "rand", "moiraine", &[6]))
+            .unwrap()
+            .memories
+            .is_empty()
+    );
+}
+
+pub fn replay_matches_facts_property<H: Harness>() {
+    use proptest::test_runner::{Config, TestRunner};
+
+    let mut runner = TestRunner::new(Config::with_cases(64));
+    runner
+        .run(&trial_prefix(), |prefix| {
+            run_property_trial::<H>(&prefix);
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("replay property failed: {error}"));
+}
+
 fn assert_unkeyed_memory(memory: &Memory) {
     let Memory {
         id: _,
@@ -1278,6 +1986,13 @@ fn invalidate(world: &str, fact_id: u64, at: &[i64]) -> InvalidateRequest {
     }
 }
 
+fn revert(world: &str, seq: u64) -> RevertRequest {
+    RevertRequest {
+        world: world.to_string(),
+        seq,
+    }
+}
+
 fn memories_with_key<'a>(memories: &'a [Memory], key: &str) -> Vec<&'a Memory> {
     memories
         .iter()
@@ -1330,6 +2045,7 @@ fn recall_request(world: &str, observer: &str, subject: &str, at: &[i64]) -> Rec
         subject: subject.to_string(),
         at: position(at),
         with_previous: false,
+        as_of_seq: None,
     }
 }
 
@@ -1339,11 +2055,24 @@ fn recall_with_previous(world: &str, observer: &str, subject: &str, at: &[i64]) 
     request
 }
 
+fn recall_as_of(world: &str, observer: &str, subject: &str, at: &[i64], seq: u64) -> RecallRequest {
+    let mut request = recall_request(world, observer, subject, at);
+    request.as_of_seq = Some(seq);
+    request
+}
+
+fn recall_all_as_of(world: &str, observer: &str, at: &[i64], seq: u64) -> RecallAllRequest {
+    let mut request = recall_all_request(world, observer, at);
+    request.as_of_seq = Some(seq);
+    request
+}
+
 fn recall_all_request(world: &str, observer: &str, at: &[i64]) -> RecallAllRequest {
     RecallAllRequest {
         world: world.to_string(),
         observer: observer.to_string(),
         at: position(at),
+        as_of_seq: None,
     }
 }
 
@@ -1360,4 +2089,365 @@ fn unix_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock before unix epoch")
         .as_millis() as u64
+}
+
+#[derive(Clone, Debug)]
+enum TrialOp {
+    Assert {
+        observer: String,
+        subject: String,
+        key: Option<String>,
+        at: Vec<i64>,
+        payload: Vec<u8>,
+    },
+    Invalidate {
+        pick: u64,
+        at: Vec<i64>,
+    },
+    Revert {
+        pick: u64,
+    },
+}
+
+fn trial_prefix() -> impl proptest::strategy::Strategy<Value = Vec<TrialOp>> {
+    use proptest::prelude::*;
+
+    let observer = prop::sample::select(vec!["rand".to_string(), "egwene".to_string()]);
+    let subject = prop::sample::select(vec!["moiraine".to_string(), "lan".to_string()]);
+    let key = prop_oneof![
+        Just(None),
+        Just(Some("trust".to_string())),
+        Just(Some("oath".to_string())),
+    ];
+    let at = prop::collection::vec(-2_i64..=5, 0..=3);
+    let payload = prop::collection::vec(any::<u8>(), 0..=8);
+    let pick = any::<u64>();
+    let op = prop_oneof![
+        (observer, subject, key, at.clone(), payload).prop_map(
+            |(observer, subject, key, at, payload)| TrialOp::Assert {
+                observer,
+                subject,
+                key,
+                at,
+                payload,
+            }
+        ),
+        (pick, at).prop_map(|(pick, at)| TrialOp::Invalidate { pick, at }),
+        pick.prop_map(|pick| TrialOp::Revert { pick }),
+    ];
+    prop::collection::vec(op, 0..=24)
+}
+
+fn seq_in_head(pick: u64, head: u64) -> u64 {
+    pick % head.saturating_add(2)
+}
+
+fn store_head(palace: &Palace) -> u64 {
+    palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[0]))
+        .expect("read log head")
+        .as_of_seq
+}
+
+fn settle<H, T, F>(
+    harness: &H,
+    palace: &Palace,
+    model: &super::model_check::Model,
+    head_before: u64,
+    predicted: &Result<T, PalaceError>,
+    actual: &Result<T, PalaceError>,
+    seq_of: F,
+) where
+    H: Harness,
+    F: Fn(&T) -> u64,
+{
+    if matches!(actual, Err(PalaceError::StoreUnavailable)) {
+        panic!("store returned StoreUnavailable");
+    }
+    match (predicted, actual) {
+        (Ok(expected), Ok(got)) => assert_eq!(seq_of(expected), seq_of(got)),
+        (Err(expected), Err(got)) => assert_eq!(expected, got),
+        (Ok(_), Err(error)) => panic!("model accepted, store returned {error:?}"),
+        (Err(error), Ok(_)) => panic!("model returned {error:?}, store accepted"),
+    }
+    let head = store_head(palace);
+    assert_eq!(head, model.head());
+    if actual.is_err() {
+        assert_eq!(head, head_before);
+    }
+    assert_eq!(harness.fact_rows(palace, WORLD), model.facts(WORLD));
+}
+
+fn run_property_trial<H: Harness>(prefix: &[TrialOp]) {
+    let harness = H::new();
+    let palace = harness.open();
+    let mut model = super::model_check::Model::new();
+    for op in prefix {
+        apply_trial_op(&harness, &palace, &mut model, op);
+    }
+    apply_suffix(&harness, &palace, &mut model);
+}
+
+fn apply_trial_op<H: Harness>(
+    harness: &H,
+    palace: &Palace,
+    model: &mut super::model_check::Model,
+    op: &TrialOp,
+) {
+    match op {
+        TrialOp::Assert {
+            observer,
+            subject,
+            key,
+            at,
+            payload,
+        } => {
+            let request = AssertRequest {
+                world: WORLD.to_string(),
+                observer: observer.clone(),
+                subject: subject.clone(),
+                key: key.clone(),
+                at: position(at),
+                payload: payload.clone(),
+            };
+            let head_before = model.head();
+            let predicted = model.assert(&request);
+            let actual = palace.assert(request);
+            settle(
+                harness,
+                palace,
+                model,
+                head_before,
+                &predicted,
+                &actual,
+                |result| result.seq,
+            );
+        }
+        TrialOp::Invalidate { pick, at } => {
+            let fact_id = seq_in_head(*pick, model.head());
+            let request = invalidate(WORLD, fact_id, at);
+            let head_before = model.head();
+            let predicted = model.invalidate(&request);
+            let actual = palace.invalidate(request);
+            settle(
+                harness,
+                palace,
+                model,
+                head_before,
+                &predicted,
+                &actual,
+                |result| result.seq,
+            );
+        }
+        TrialOp::Revert { pick } => {
+            let seq = seq_in_head(*pick, model.head());
+            let request = revert(WORLD, seq);
+            let head_before = model.head();
+            let predicted = model.revert(&request);
+            let actual = palace.revert(request);
+            settle(
+                harness,
+                palace,
+                model,
+                head_before,
+                &predicted,
+                &actual,
+                |result| result.seq,
+            );
+        }
+    }
+}
+
+fn apply_suffix<H: Harness>(harness: &H, palace: &Palace, model: &mut super::model_check::Model) {
+    let request = keyed(WORLD, "rand", "moiraine", "suffix", &[100], b"suffix");
+    let head_before = model.head();
+    let predicted = model.assert(&request);
+    let actual = palace.assert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let asserted = actual.expect("suffix assert");
+    assert_eq!(asserted.fact_id, asserted.seq);
+
+    let request = invalidate(WORLD, asserted.fact_id, &[102]);
+    let head_before = model.head();
+    let predicted = model.invalidate(&request);
+    let actual = palace.invalidate(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    actual.expect("suffix invalidate");
+
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::InvalidateOutOfRange,
+        |model| model.invalidate(&invalidate(WORLD, asserted.fact_id, &[100])),
+        |palace| palace.invalidate(invalidate(WORLD, asserted.fact_id, &[100])),
+    );
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::DuplicateStart,
+        |model| {
+            model.assert(&keyed(
+                WORLD,
+                "rand",
+                "moiraine",
+                "suffix",
+                &[100],
+                b"again",
+            ))
+        },
+        |palace| palace.assert(keyed(WORLD, "rand", "moiraine", "suffix", &[100], b"again")),
+    );
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::RevertTargetMissing,
+        |model| model.revert(&revert(WORLD, 0)),
+        |palace| palace.revert(revert(WORLD, 0)),
+    );
+
+    let request = revert(WORLD, asserted.seq);
+    let head_before = model.head();
+    let predicted = model.revert(&request);
+    let actual = palace.revert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let hidden = actual.expect("revert suffix assert");
+    assert!(
+        model
+            .facts(WORLD)
+            .iter()
+            .all(|row| row.fact_id != asserted.fact_id)
+    );
+
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::RevertTargetInactive,
+        |model| model.revert(&revert(WORLD, asserted.seq)),
+        |palace| palace.revert(revert(WORLD, asserted.seq)),
+    );
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::FactNotFound,
+        |model| model.invalidate(&invalidate(WORLD, asserted.fact_id, &[101])),
+        |palace| palace.invalidate(invalidate(WORLD, asserted.fact_id, &[101])),
+    );
+
+    let request = revert(WORLD, hidden.seq);
+    let head_before = model.head();
+    let predicted = model.revert(&request);
+    let actual = palace.revert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    actual.expect("restore suffix assert");
+    let restored = model
+        .facts(WORLD)
+        .into_iter()
+        .find(|row| row.fact_id == asserted.fact_id)
+        .expect("restored suffix fact");
+    assert_eq!(restored.valid_to, Some(position(&[102])));
+    assert_eq!(restored.payload, b"suffix");
+
+    let request = invalidate(WORLD, asserted.fact_id, &[101]);
+    let head_before = model.head();
+    let predicted = model.invalidate(&request);
+    let actual = palace.invalidate(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    actual.expect("invalidate restored suffix");
+    let ended = model
+        .facts(WORLD)
+        .into_iter()
+        .find(|row| row.fact_id == asserted.fact_id)
+        .expect("ended suffix fact");
+    assert_eq!(ended.valid_to, Some(position(&[101])));
+
+    for at in [&[101][..], &[102]] {
+        let recall = palace
+            .recall(recall_request(WORLD, "rand", "moiraine", at))
+            .unwrap();
+        assert!(
+            recall
+                .memories
+                .iter()
+                .all(|memory| memory.id != asserted.fact_id)
+        );
+    }
+    let at_start = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[100]))
+        .unwrap();
+    let memory = memory_by_id(&at_start.memories, asserted.fact_id);
+    assert_eq!(memory.valid_to, Some(position(&[101])));
+    assert_eq!(memory.payload, b"suffix");
+}
+
+fn expect_rejected<H, T, P, S>(
+    harness: &H,
+    palace: &Palace,
+    model: &mut super::model_check::Model,
+    expected: PalaceError,
+    predict: P,
+    store: S,
+) where
+    H: Harness,
+    T: std::fmt::Debug,
+    P: FnOnce(&mut super::model_check::Model) -> Result<T, PalaceError>,
+    S: FnOnce(&Palace) -> Result<T, PalaceError>,
+{
+    let head_before = model.head();
+    let predicted = predict(model);
+    let actual = store(palace);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |_| unreachable!("rejected call"),
+    );
+    assert_eq!(actual.expect_err("rejected call"), expected);
 }
