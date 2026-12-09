@@ -89,6 +89,12 @@ const LOAD_FACT: &str = "SELECT valid_from, valid_to, observer, subject, key FRO
 const UPSERT_WORLD: &str = "INSERT INTO worlds (world, head_seq) VALUES (?1, ?2)
     ON CONFLICT(world) DO UPDATE SET head_seq = excluded.head_seq";
 
+const FACT_ROWS_QUERY: &str = "SELECT fact_id, observer, subject, key, timeline, payload, valid_from, valid_to \
+     FROM facts WHERE world = ?1 AND timeline = 'main' ORDER BY fact_id";
+
+const OVERWRITE_FACT_PAYLOAD: &str =
+    "UPDATE facts SET payload = ?1 WHERE world = ?2 AND fact_id = ?3 AND timeline = 'main'";
+
 /// Maps a SQLite failure to [`PalaceError::StoreUnavailable`].
 fn map(_err: rusqlite::Error) -> PalaceError {
     PalaceError::StoreUnavailable
@@ -175,8 +181,8 @@ impl Backend for SqliteBackend {
     }
 
     fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError> {
-        let _ = world;
-        todo!("fact_rows")
+        let mut conn = self.lock()?;
+        with_deferred(&mut conn, |tx| fact_rows_in(tx, world))
     }
 
     fn overwrite_fact_payload(
@@ -185,8 +191,17 @@ impl Backend for SqliteBackend {
         fact_id: u64,
         payload: &[u8],
     ) -> Result<(), PalaceError> {
-        let _ = (world, fact_id, payload);
-        todo!("overwrite_fact_payload")
+        let fact_id = i64::try_from(fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+        let mut conn = self.lock()?;
+        with_immediate(&mut conn, |tx| {
+            let changed = tx
+                .execute(OVERWRITE_FACT_PAYLOAD, params![payload, world, fact_id])
+                .map_err(map)?;
+            if changed != 1 {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -496,9 +511,22 @@ fn attach_earlier(
     Ok(())
 }
 
+// `n` is compared as `u64`, so a value above `i64::MAX` and above the head is
+// `SeqOutOfRange`. `Some(0)` skips the facts and log queries.
+fn resolve_as_of(requested: Option<u64>, head: u64) -> Result<u64, PalaceError> {
+    match requested {
+        Some(n) if n > head => Err(PalaceError::SeqOutOfRange),
+        Some(0) => Ok(0),
+        Some(n) if n < head => todo!("historical recall"),
+        Some(n) => Ok(n),
+        None => Ok(head),
+    }
+}
+
 fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
     let head = head_seq(conn, &request.world)?;
-    let memories = if head == 0 {
+    let as_of = resolve_as_of(request.as_of_seq, u64_from_i64(head)?)?;
+    let memories = if as_of == 0 {
         Vec::new()
     } else {
         let mut stmt = conn.prepare(RECALL_QUERY).map_err(map)?;
@@ -535,7 +563,7 @@ fn recall_in(conn: &Connection, request: &RecallRequest) -> Result<RecallResult,
         subject: request.subject.clone(),
         timeline: "main".to_string(),
         at: request.at.clone(),
-        as_of_seq: u64_from_i64(head)?,
+        as_of_seq: as_of,
         memories,
     })
 }
@@ -545,7 +573,8 @@ fn recall_all_in(
     request: &RecallAllRequest,
 ) -> Result<RecallAllResult, PalaceError> {
     let head = head_seq(conn, &request.world)?;
-    let memories = if head == 0 {
+    let as_of = resolve_as_of(request.as_of_seq, u64_from_i64(head)?)?;
+    let memories = if as_of == 0 {
         Vec::new()
     } else {
         let mut stmt = conn.prepare(RECALL_ALL_QUERY).map_err(map)?;
@@ -574,8 +603,54 @@ fn recall_all_in(
         observer: request.observer.clone(),
         timeline: "main".to_string(),
         at: request.at.clone(),
-        as_of_seq: u64_from_i64(head)?,
+        as_of_seq: as_of,
         memories,
+    })
+}
+
+struct StoredFactRow {
+    fact_id: i64,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+    timeline: String,
+    payload: Vec<u8>,
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+}
+
+fn fact_rows_in(conn: &Connection, world: &str) -> Result<Vec<FactRow>, PalaceError> {
+    let mut stmt = conn.prepare(FACT_ROWS_QUERY).map_err(map)?;
+    let rows = stmt
+        .query_map(params![world], |row| {
+            Ok(StoredFactRow {
+                fact_id: row.get(0)?,
+                observer: row.get(1)?,
+                subject: row.get(2)?,
+                key: row.get(3)?,
+                timeline: row.get(4)?,
+                payload: row.get(5)?,
+                valid_from: row.get(6)?,
+                valid_to: row.get(7)?,
+            })
+        })
+        .map_err(map)?;
+    collect_query(rows)?
+        .into_iter()
+        .map(fact_row_from)
+        .collect()
+}
+
+fn fact_row_from(row: StoredFactRow) -> Result<FactRow, PalaceError> {
+    Ok(FactRow {
+        fact_id: u64_from_i64(row.fact_id)?,
+        observer: row.observer,
+        subject: row.subject,
+        key: row.key,
+        timeline: row.timeline,
+        payload: row.payload,
+        valid_from: stored_position(&row.valid_from)?,
+        valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
     })
 }
 
