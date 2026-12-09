@@ -71,11 +71,24 @@ pub(crate) fn inactive_seqs(entries: &[LogEntry]) -> Result<HashSet<u64>, Palace
     Ok(inactive)
 }
 
+/// Why replaying one pair failed.
+///
+/// `Conflict` is a planner rejection on an active entry: `plan_keyed_assert` returned
+/// `DuplicateStart`, or `plan_invalidate` rejected an invalidate whose fact is present.
+/// `Unavailable` is structural corruption, or the two-facts-held branch of `plan_keyed_assert`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReplayError {
+    /// An active entry conflicts with another active entry in the same replay.
+    Conflict,
+    /// The slice is corrupt, or two facts are already held at a keyed assert.
+    Unavailable,
+}
+
 /// Active entries applied in `seq` order. `entries` are one pair, already limited to `seq <= N`.
-pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, PalaceError> {
+pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, ReplayError> {
     let mut ordered: Vec<&LogEntry> = entries.iter().collect();
     ordered.sort_by_key(|entry| entry.seq);
-    let inactive = inactive_seqs(entries)?;
+    let inactive = inactive_seqs(entries).map_err(|_| ReplayError::Unavailable)?;
 
     let mut facts = Vec::new();
     for entry in ordered {
@@ -92,8 +105,11 @@ pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, Pal
             }),
             Op::Assert => {
                 let slot = slot_for_key(&facts, entry.key.as_deref());
-                let plan = plan_keyed_assert(&slot, &entry.at)
-                    .map_err(|_| PalaceError::StoreUnavailable)?;
+                let plan = match plan_keyed_assert(&slot, &entry.at) {
+                    Ok(plan) => plan,
+                    Err(PalaceError::DuplicateStart) => return Err(ReplayError::Conflict),
+                    Err(_) => return Err(ReplayError::Unavailable),
+                };
                 if let Some(close_id) = plan.close {
                     close_fact(&mut facts, close_id, entry.at.clone());
                 }
@@ -107,7 +123,7 @@ pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, Pal
             }
             Op::Invalidate => {
                 let Some(target_seq) = entry.target_seq else {
-                    return Err(PalaceError::StoreUnavailable);
+                    return Err(ReplayError::Unavailable);
                 };
                 let Some(index) = facts.iter().position(|fact| fact.id == target_seq) else {
                     continue;
@@ -117,7 +133,7 @@ pub(crate) fn replay_pair(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, Pal
                     valid_to: facts[index].valid_to.clone(),
                 };
                 if plan_invalidate(Some(&range), &entry.at).is_err() {
-                    return Err(PalaceError::StoreUnavailable);
+                    return Err(ReplayError::Conflict);
                 }
                 facts[index].valid_to = Some(entry.at.clone());
             }
@@ -160,7 +176,7 @@ fn close_fact(facts: &mut [ReplayedFact], fact_id: u64, at: Position) {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogEntry, held_at, inactive_seqs, replay_pair};
+    use super::{LogEntry, ReplayError, held_at, inactive_seqs, replay_pair};
     use crate::{Op, PalaceError, Position};
 
     fn at(components: &[i64]) -> Position {
@@ -276,12 +292,8 @@ mod tests {
             invalidate_at(2, 1, None, &[5]),
             revert_at(3, 1, None, &[1]),
         ];
-        let result = replay_pair(&hidden);
-        assert_ne!(
-            result.as_ref().err().copied(),
-            Some(PalaceError::FactNotFound)
-        );
-        assert!(result.unwrap().is_empty());
+        let facts = replay_pair(&hidden).expect("inactive invalidate has no effect");
+        assert!(facts.is_empty());
 
         let mut restored = hidden.to_vec();
         restored.push(revert_at(4, 3, None, &[1]));
@@ -382,22 +394,18 @@ mod tests {
             invalidate_at(2, 1, None, &[5]),
         ])
         .unwrap_err();
-        assert_store_unavailable(outside);
-        assert_ne!(outside, PalaceError::InvalidateOutOfRange);
-        assert_ne!(outside, PalaceError::FactNotFound);
-        assert_ne!(outside, PalaceError::DuplicateStart);
+        assert_eq!(outside, ReplayError::Conflict);
 
         let missing_target =
             replay_pair(&[entry(1, Op::Invalidate, None, None, &[5], b"")]).unwrap_err();
-        assert_store_unavailable(missing_target);
+        assert_eq!(missing_target, ReplayError::Unavailable);
 
         let duplicate = replay_pair(&[
             assert_at(1, Some("trust"), &[1], b"a"),
             assert_at(2, Some("trust"), &[1], b"b"),
         ])
         .unwrap_err();
-        assert_store_unavailable(duplicate);
-        assert_ne!(duplicate, PalaceError::DuplicateStart);
+        assert_eq!(duplicate, ReplayError::Conflict);
     }
 
     #[test]

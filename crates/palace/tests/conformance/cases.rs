@@ -1652,6 +1652,75 @@ pub fn revert_keyed_rebuild_recomputes_abutment<H: Harness>() {
     assert_eq!(oath[0].valid_to, None);
 }
 
+pub fn revert_of_revert_conflicting_invalidate_is_revert_conflict<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let asserted = palace
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"trust"))
+        .unwrap();
+    assert_eq!(asserted.seq, 1);
+    let invalidated = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[5]))
+        .unwrap();
+    assert_eq!(invalidated.seq, 2);
+    let restored = palace.revert(revert(WORLD, invalidated.seq)).unwrap();
+    assert_eq!(restored.seq, 3);
+    let later = palace
+        .invalidate(invalidate(WORLD, asserted.fact_id, &[7]))
+        .unwrap();
+    assert_eq!(later.seq, 4);
+
+    let error = palace.revert(revert(WORLD, restored.seq)).unwrap_err();
+    assert_eq!(error, PalaceError::RevertConflict);
+    assert_eq!(error.code(), "revert_conflict");
+    assert_eq!(error.to_string(), "revert conflicts with later entries");
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.as_of_seq, 4);
+    assert_eq!(history.entries.len(), 4);
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[6]))
+        .unwrap();
+    assert_eq!(recall.memories.len(), 1);
+    assert_eq!(recall.memories[0].id, asserted.fact_id);
+    assert_eq!(recall.memories[0].valid_to, Some(position(&[7])));
+}
+
+pub fn revert_of_revert_duplicate_keyed_start_is_revert_conflict<H: Harness>() {
+    let harness = H::new();
+    let palace = harness.open();
+    let first = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[5], b"a"))
+        .unwrap();
+    assert_eq!(first.seq, 1);
+    let hidden = palace.revert(revert(WORLD, first.seq)).unwrap();
+    assert_eq!(hidden.seq, 2);
+    let second = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[5], b"b"))
+        .unwrap();
+    assert_eq!(second.seq, 3);
+
+    let error = palace.revert(revert(WORLD, hidden.seq)).unwrap_err();
+    assert_eq!(error, PalaceError::RevertConflict);
+    assert_eq!(error.code(), "revert_conflict");
+    assert_eq!(error.to_string(), "revert conflicts with later entries");
+
+    let history = palace
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(history.as_of_seq, 3);
+    assert_eq!(history.entries.len(), 3);
+    let recall = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    assert_eq!(recall.memories.len(), 1);
+    assert_eq!(recall.memories[0].id, second.fact_id);
+    assert_eq!(recall.memories[0].payload, b"b");
+    assert_eq!(recall.memories[0].valid_from, position(&[5]));
+}
+
 pub fn recall_as_of_ignores_later_writes_and_reverts<H: Harness>() {
     let harness = H::new();
     let palace = harness.open();
@@ -2422,6 +2491,163 @@ fn apply_suffix<H: Harness>(harness: &H, palace: &Palace, model: &mut super::mod
     let memory = memory_by_id(&at_start.memories, asserted.fact_id);
     assert_eq!(memory.valid_to, Some(position(&[101])));
     assert_eq!(memory.payload, b"suffix");
+
+    let request = keyed(WORLD, "rand", "moiraine", "conflict", &[1], b"conflict");
+    let head_before = model.head();
+    let predicted = model.assert(&request);
+    let actual = palace.assert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let conflict = actual.expect("conflict assert");
+
+    let request = invalidate(WORLD, conflict.fact_id, &[5]);
+    let head_before = model.head();
+    let predicted = model.invalidate(&request);
+    let actual = palace.invalidate(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let conflict_invalidate = actual.expect("conflict invalidate at 5");
+    let ended = model
+        .facts(WORLD)
+        .into_iter()
+        .find(|row| row.fact_id == conflict.fact_id)
+        .expect("conflict fact ended at 5");
+    assert_eq!(ended.valid_to, Some(position(&[5])));
+
+    let request = revert(WORLD, conflict_invalidate.seq);
+    let head_before = model.head();
+    let predicted = model.revert(&request);
+    let actual = palace.revert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let conflict_restore = actual.expect("revert conflict invalidate");
+    let opened = model
+        .facts(WORLD)
+        .into_iter()
+        .find(|row| row.fact_id == conflict.fact_id)
+        .expect("conflict fact reopened");
+    assert_eq!(opened.valid_to, None);
+
+    let request = invalidate(WORLD, conflict.fact_id, &[7]);
+    let head_before = model.head();
+    let predicted = model.invalidate(&request);
+    let actual = palace.invalidate(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    actual.expect("conflict invalidate at 7");
+    let at_six = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[6]))
+        .unwrap();
+    let memory = memory_by_id(&at_six.memories, conflict.fact_id);
+    assert_eq!(memory.valid_to, Some(position(&[7])));
+
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::RevertConflict,
+        |model| model.revert(&revert(WORLD, conflict_restore.seq)),
+        |palace| palace.revert(revert(WORLD, conflict_restore.seq)),
+    );
+    let at_six = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[6]))
+        .unwrap();
+    let memory = memory_by_id(&at_six.memories, conflict.fact_id);
+    assert_eq!(memory.valid_to, Some(position(&[7])));
+
+    let request = keyed(WORLD, "rand", "moiraine", "conflict-start", &[5], b"first");
+    let head_before = model.head();
+    let predicted = model.assert(&request);
+    let actual = palace.assert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let first_start = actual.expect("conflict-start assert");
+
+    let request = revert(WORLD, first_start.seq);
+    let head_before = model.head();
+    let predicted = model.revert(&request);
+    let actual = palace.revert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let hidden_start = actual.expect("revert conflict-start assert");
+    assert!(
+        model
+            .facts(WORLD)
+            .iter()
+            .all(|row| row.fact_id != first_start.fact_id)
+    );
+
+    let request = keyed(WORLD, "rand", "moiraine", "conflict-start", &[5], b"second");
+    let head_before = model.head();
+    let predicted = model.assert(&request);
+    let actual = palace.assert(request);
+    settle(
+        harness,
+        palace,
+        model,
+        head_before,
+        &predicted,
+        &actual,
+        |result| result.seq,
+    );
+    let second_start = actual.expect("second conflict-start assert");
+
+    expect_rejected(
+        harness,
+        palace,
+        model,
+        PalaceError::RevertConflict,
+        |model| model.revert(&revert(WORLD, hidden_start.seq)),
+        |palace| palace.revert(revert(WORLD, hidden_start.seq)),
+    );
+    let at_five = palace
+        .recall(recall_request(WORLD, "rand", "moiraine", &[5]))
+        .unwrap();
+    let memory = memory_by_id(&at_five.memories, second_start.fact_id);
+    assert_eq!(memory.payload, b"second");
+    assert_eq!(memory.valid_from, position(&[5]));
 }
 
 fn expect_rejected<H, T, P, S>(

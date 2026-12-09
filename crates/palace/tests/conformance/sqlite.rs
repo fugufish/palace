@@ -207,6 +207,14 @@ macro_rules! conformance_suite {
             cases::revert_keyed_rebuild_recomputes_abutment::<$harness>();
         }
         #[test]
+        fn revert_of_revert_conflicting_invalidate_is_revert_conflict() {
+            cases::revert_of_revert_conflicting_invalidate_is_revert_conflict::<$harness>();
+        }
+        #[test]
+        fn revert_of_revert_duplicate_keyed_start_is_revert_conflict() {
+            cases::revert_of_revert_duplicate_keyed_start_is_revert_conflict::<$harness>();
+        }
+        #[test]
         fn recall_as_of_ignores_later_writes_and_reverts() {
             cases::recall_as_of_ignores_later_writes_and_reverts::<$harness>();
         }

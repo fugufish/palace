@@ -5,7 +5,9 @@
 //! one fact held at `at` and abuts the minimum later start, and an invalidate
 //! writes only inside the held range. A revert marks activity with its own
 //! high-to-low walk, then rebuilds that pair from the facts the walk has
-//! already produced. This is not the library replay.
+//! already produced. On that trial, an invalidate outside the restored range
+//! or two active keyed asserts with the same start predicts `revert_conflict`
+//! and leaves the log unchanged. This is not the library replay.
 
 use std::collections::HashSet;
 
@@ -150,8 +152,8 @@ impl Model {
         Ok(InvalidateResult { seq })
     }
 
-    /// Appends a revert when the target row is present and still active, then
-    /// replaces that pair's slots from the log.
+    /// Appends a revert when the target is active and the trial rebuild is legal.
+    /// A trial that conflicts with later entries returns `revert_conflict` and writes nothing.
     pub(super) fn revert(&mut self, request: &RevertRequest) -> Result<RevertResult, PalaceError> {
         let Some(target) = self
             .log
@@ -342,7 +344,10 @@ fn rebuild_pair(
                         row.seq,
                         row.payload.clone(),
                     )
-                    .map_err(|_| PalaceError::StoreUnavailable)?;
+                    .map_err(|error| match error {
+                        PalaceError::DuplicateStart => PalaceError::RevertConflict,
+                        other => other,
+                    })?;
                 } else {
                     produced.push(Stored {
                         fact_id: row.seq,
@@ -362,7 +367,7 @@ fn rebuild_pair(
                 };
                 if let Some(fact) = produced.iter_mut().find(|fact| fact.fact_id == target) {
                     if !inside_range(fact, &row.at) {
-                        return Err(PalaceError::StoreUnavailable);
+                        return Err(PalaceError::RevertConflict);
                     }
                     fact.valid_to = Some(row.at.clone());
                 }
