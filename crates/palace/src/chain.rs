@@ -22,9 +22,24 @@ pub(crate) fn earlier_for(facts: &[Fact], held_from: &Position, at: &Position) -
     earlier
 }
 
+/// Id of the fact with the greatest `valid_from` strictly before `held_from`.
+///
+/// Equal starts break ties by the greater id. `valid_to` is not read.
+pub(crate) fn previous_id(facts: &[Fact], held_from: &Position) -> Option<u64> {
+    facts
+        .iter()
+        .filter(|fact| fact.valid_from < *held_from)
+        .max_by(|left, right| {
+            left.valid_from
+                .cmp(&right.valid_from)
+                .then(left.id.cmp(&right.id))
+        })
+        .map(|fact| fact.id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::earlier_for;
+    use super::{earlier_for, previous_id};
     use crate::{Fact, Position};
 
     fn at(components: &[i64]) -> Position {
@@ -89,5 +104,38 @@ mod tests {
         let high = fact(2, &[1], None, b"id-2");
         let result = earlier_for(&[low.clone(), high.clone()], &at(&[5]), &at(&[5]));
         assert_eq!(result, vec![high, low]);
+    }
+
+    #[test]
+    fn previous_id_is_nearest_earlier_start() {
+        let facts = [
+            fact(1, &[1], None, b"a"),
+            fact(2, &[3], None, b"b"),
+            fact(3, &[5], None, b"c"),
+        ];
+        assert_eq!(previous_id(&facts, &at(&[5])), Some(2));
+        assert_ne!(previous_id(&facts, &at(&[5])), Some(3));
+    }
+
+    #[test]
+    fn previous_id_ignores_valid_to() {
+        let facts = [
+            fact(1, &[1], Some(&[3]), b"ended"),
+            fact(2, &[5], None, b"later"),
+        ];
+        assert_eq!(previous_id(&facts, &at(&[5])), Some(1));
+    }
+
+    #[test]
+    fn previous_id_tie_break_is_greater_id() {
+        let facts = [fact(1, &[1], None, b"low"), fact(2, &[1], None, b"high")];
+        assert_eq!(previous_id(&facts, &at(&[5])), Some(2));
+    }
+
+    #[test]
+    fn previous_id_none_when_nothing_starts_earlier() {
+        assert_eq!(previous_id(&[], &at(&[5])), None);
+        let facts = [fact(1, &[5], None, b"same")];
+        assert_eq!(previous_id(&facts, &at(&[5])), None);
     }
 }

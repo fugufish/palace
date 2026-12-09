@@ -12,7 +12,9 @@ F3 adds keyed replacement. A keyed `assert` closes the range held at its start a
 
 F4 adds `Palace::invalidate`, which ends a fact's held range at a position and appends an invalidate entry to history. The position must be strictly inside the fact's held range; a missing fact returns `fact_not_found`, and a position outside the range returns `invalidate_out_of_range`. Set `RecallRequest.with_previous` to `true` to populate each recalled memory's `earlier` list with earlier facts in that keyed slot, nearest first; without it, `earlier` is `None`. `Fact` values in the list have no nested chain. `recall_all` has no `with_previous` flag. See the API types in [`model.rs`](../crates/palace/src/model.rs), the operation in [`palace.rs`](../crates/palace/src/palace.rs), and the SQLite implementation in [`sqlite/mod.rs`](../crates/palace/src/sqlite/mod.rs).
 
-Still planned: `revert`, `as_of_seq` replay and the replay and reproducibility tests (F5), and the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
+F5 adds `Palace::revert`, which appends a revert entry and rebuilds the affected observer-subject pair from its log. It can undo an assert, invalidate, or revert; a target that is missing or already reverted returns `revert_target_missing` or `revert_target_inactive`. If replaying the new revert would conflict with later entries, it returns `revert_conflict` and appends nothing. `RecallRequest.as_of_seq` and `RecallAllRequest.as_of_seq` select a log prefix; `None` reads the current head, while a sequence beyond the head returns `seq_out_of_range`. Results report the sequence used, so callers can repeat a read against the same prefix. See [`model.rs`](../crates/palace/src/model.rs), [`palace.rs`](../crates/palace/src/palace.rs), the [SQLite backend](../crates/palace/src/sqlite/mod.rs), and the [replay module](../crates/palace/src/replay.rs).
+
+Still planned: the Postgres backend (F6). The `sqlite` crate feature is enabled by default and bundles SQLite; the `postgres` feature is still empty.
 
 ## Build and test
 

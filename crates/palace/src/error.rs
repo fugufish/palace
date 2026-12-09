@@ -22,6 +22,8 @@ pub enum PalaceError {
     RevertTargetInactive,
     /// The requested sequence is past the log head.
     SeqOutOfRange,
+    /// The revert conflicts with later entries.
+    RevertConflict,
     /// The import document is invalid.
     ImportInvalid,
     /// The import destination is not empty.
@@ -43,6 +45,7 @@ impl PalaceError {
             PalaceError::RevertTargetMissing => "revert_target_missing",
             PalaceError::RevertTargetInactive => "revert_target_inactive",
             PalaceError::SeqOutOfRange => "seq_out_of_range",
+            PalaceError::RevertConflict => "revert_conflict",
             PalaceError::ImportInvalid => "import_invalid",
             PalaceError::ImportNotEmpty => "import_not_empty",
             PalaceError::StoreUnavailable => "store_unavailable",
@@ -62,6 +65,7 @@ impl fmt::Display for PalaceError {
             PalaceError::RevertTargetMissing => "revert target is missing",
             PalaceError::RevertTargetInactive => "revert target is inactive",
             PalaceError::SeqOutOfRange => "sequence is past the log head",
+            PalaceError::RevertConflict => "revert conflicts with later entries",
             PalaceError::ImportInvalid => "import document is invalid",
             PalaceError::ImportNotEmpty => "import destination is not empty",
             PalaceError::StoreUnavailable => "store is unavailable",
@@ -92,6 +96,7 @@ fn expected(error: PalaceError) -> (&'static str, &'static str) {
             ("revert_target_inactive", "revert target is inactive")
         }
         PalaceError::SeqOutOfRange => ("seq_out_of_range", "sequence is past the log head"),
+        PalaceError::RevertConflict => ("revert_conflict", "revert conflicts with later entries"),
         PalaceError::ImportInvalid => ("import_invalid", "import document is invalid"),
         PalaceError::ImportNotEmpty => ("import_not_empty", "import destination is not empty"),
         PalaceError::StoreUnavailable => ("store_unavailable", "store is unavailable"),
@@ -112,6 +117,7 @@ fn palace_error_codes_match_q3() {
         PalaceError::RevertTargetMissing,
         PalaceError::RevertTargetInactive,
         PalaceError::SeqOutOfRange,
+        PalaceError::RevertConflict,
         PalaceError::ImportInvalid,
         PalaceError::ImportNotEmpty,
         PalaceError::StoreUnavailable,

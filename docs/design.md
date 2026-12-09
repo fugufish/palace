@@ -1,6 +1,6 @@
 # Palace design
 
-Status: draft for review, 2026-12-04. Nothing here is built yet.
+Status: draft, 2026-12-04; F1–F5 core behavior is implemented in the Rust SQLite backend. Postgres and other planned work remain unimplemented.
 
 ## What Palace is
 
@@ -97,6 +97,7 @@ A replaced memory is not forgotten: the observer can know it used to hold it ("r
 
 - `invalidate` is a statement about the world: Rand stopped trusting Moiraine in chapter 30.
 - `revert` is a statement about the record: that entry was a mistake.
+- A revert that would make replay conflict with later entries returns `revert_conflict` and appends nothing.
 
 ## What the state is
 

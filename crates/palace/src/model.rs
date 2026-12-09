@@ -46,6 +46,22 @@ pub struct InvalidateResult {
     pub seq: u64,
 }
 
+/// A request to undo one log entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertRequest {
+    /// World that holds the entry.
+    pub world: String,
+    /// Sequence number of the entry to undo.
+    pub seq: u64,
+}
+
+/// The sequence number assigned to one revert.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RevertResult {
+    /// Sequence number assigned to this revert.
+    pub seq: u64,
+}
+
 /// A request for the memories one observer holds about one subject.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecallRequest {
@@ -59,6 +75,15 @@ pub struct RecallRequest {
     pub at: Position,
     /// When `true`, each memory includes its earlier facts.
     pub with_previous: bool,
+    /// Log sequence to read.
+    ///
+    /// `None` reads current state. `Some(0)` returns no memories with result
+    /// `as_of_seq` 0. `Some(n)` with `n` past the log head returns
+    /// `seq_out_of_range`. `Some(head)` reads the facts cache exactly like
+    /// `None`. `Some(n)` with `n` below the head replays the log up to `n`,
+    /// honouring only reverts recorded by `n`, so a recorded `as_of_seq`
+    /// reproduces the earlier answer.
+    pub as_of_seq: Option<u64>,
 }
 
 /// Memories held for one subject at one position.
@@ -89,6 +114,15 @@ pub struct RecallAllRequest {
     pub observer: String,
     /// Position at which held memories are selected.
     pub at: Position,
+    /// Log sequence to read.
+    ///
+    /// `None` reads current state. `Some(0)` returns no memories with result
+    /// `as_of_seq` 0. `Some(n)` with `n` past the log head returns
+    /// `seq_out_of_range`. `Some(head)` reads the facts cache exactly like
+    /// `None`. `Some(n)` with `n` below the head replays the log up to `n`,
+    /// honouring only reverts recorded by `n`, so a recorded `as_of_seq`
+    /// reproduces the earlier answer.
+    pub as_of_seq: Option<u64>,
 }
 
 /// Memories held for every subject an observer knows at one position.
@@ -207,4 +241,29 @@ pub struct HistoryEntry {
     pub payload: Vec<u8>,
     /// Wall-clock time the entry was recorded, as Unix epoch milliseconds.
     pub recorded_at: u64,
+}
+
+/// One `facts` row, including a row that is not held at a query position.
+///
+/// Not part of the stable API. The conformance suite compares these rows with
+/// an independent prediction of the cache.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FactRow {
+    /// Fact id, which is the sequence number of the asserting log entry.
+    pub fact_id: u64,
+    /// Observer who holds the fact.
+    pub observer: String,
+    /// Subject the fact is about.
+    pub subject: String,
+    /// Slot name when the fact is keyed. `None` for an unkeyed fact.
+    pub key: Option<String>,
+    /// Timeline this fact belongs to.
+    pub timeline: String,
+    /// Opaque bytes stored for the fact.
+    pub payload: Vec<u8>,
+    /// First position at which the fact is held.
+    pub valid_from: Position,
+    /// First position at which the fact is no longer held. `None` means it is still held.
+    pub valid_to: Option<Position>,
 }
