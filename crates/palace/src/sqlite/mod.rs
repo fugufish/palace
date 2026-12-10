@@ -67,6 +67,13 @@ const HISTORY_QUERY: &str = "SELECT seq, op, target_seq, timeline, observer, sub
      FROM log WHERE world = ? AND timeline = 'main' AND observer = ? AND subject = ? \
      ORDER BY seq";
 
+const READ_LOG: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
+     FROM log WHERE world = ?1 ORDER BY seq";
+
+const IMPORT_LOG: &str = "INSERT INTO log (
+        world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
+    ) VALUES (?1, ?2, ?3, ?4, 'main', ?5, ?6, ?7, ?8, ?9, ?10)";
+
 const INSERT_LOG: &str = "INSERT INTO log (
         world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at
     ) VALUES (?1, ?2, 'assert', NULL, 'main', ?3, ?4, ?5, ?6, ?7, ?8)";
@@ -145,17 +152,101 @@ impl SqliteBackend {
 }
 
 impl Backend for SqliteBackend {
-    fn read_log(&self, _world: &str) -> Result<Vec<HistoryEntry>, PalaceError> {
-        Err(PalaceError::StoreUnavailable)
+    fn read_log(&self, world: &str) -> Result<Vec<HistoryEntry>, PalaceError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(READ_LOG).map_err(map)?;
+        let rows = stmt
+            .query_map([world], |row| {
+                Ok(StoredEntry {
+                    seq: row.get(0)?,
+                    op: row.get(1)?,
+                    target_seq: row.get(2)?,
+                    timeline: row.get(3)?,
+                    observer: row.get(4)?,
+                    subject: row.get(5)?,
+                    key: row.get(6)?,
+                    at: row.get(7)?,
+                    payload: row.get(8)?,
+                    recorded_at: row.get(9)?,
+                })
+            })
+            .map_err(map)?;
+        collect_query(rows)?.into_iter().map(entry_from).collect()
     }
 
     fn import_log(
         &self,
-        _world: &str,
-        _entries: &[HistoryEntry],
-        _facts: &[FactRow],
+        world: &str,
+        entries: &[HistoryEntry],
+        facts: &[FactRow],
     ) -> Result<(), PalaceError> {
-        Err(PalaceError::StoreUnavailable)
+        let mut conn = self.lock()?;
+        with_immediate(&mut conn, |tx| {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM log WHERE world = ?1",
+                    [world],
+                    |row| row.get(0),
+                )
+                .map_err(map)?;
+            if count != 0 {
+                return Err(PalaceError::ImportNotEmpty);
+            }
+            for entry in entries {
+                let seq = i64::try_from(entry.seq).map_err(|_| PalaceError::StoreUnavailable)?;
+                let target_seq = entry
+                    .target_seq
+                    .map(|seq| i64::try_from(seq).map_err(|_| PalaceError::StoreUnavailable))
+                    .transpose()?;
+                let recorded_at =
+                    i64::try_from(entry.recorded_at).map_err(|_| PalaceError::StoreUnavailable)?;
+                let op = match entry.op {
+                    Op::Assert => "assert",
+                    Op::Invalidate => "invalidate",
+                    Op::Revert => "revert",
+                };
+                tx.execute(
+                    IMPORT_LOG,
+                    params![
+                        world,
+                        seq,
+                        op,
+                        target_seq,
+                        entry.observer,
+                        entry.subject,
+                        entry.key,
+                        entry.at.to_bytes(),
+                        entry.payload,
+                        recorded_at,
+                    ],
+                )
+                .map_err(map)?;
+            }
+            for fact in facts {
+                let fact_id =
+                    i64::try_from(fact.fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+                tx.execute(
+                    INSERT_FACT,
+                    params![
+                        world,
+                        fact_id,
+                        fact.observer,
+                        fact.subject,
+                        fact.key,
+                        fact.valid_from.to_bytes(),
+                        fact.valid_to.as_ref().map(Position::to_bytes),
+                        fact.payload,
+                    ],
+                )
+                .map_err(map)?;
+            }
+            if let Some(last) = entries.last() {
+                let head = i64::try_from(last.seq).map_err(|_| PalaceError::StoreUnavailable)?;
+                tx.execute(UPSERT_WORLD, params![world, head])
+                    .map_err(map)?;
+            }
+            Ok(())
+        })
     }
 
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
@@ -1097,10 +1188,133 @@ fn history_in(conn: &Connection, request: &HistoryRequest) -> Result<HistoryResu
 
 #[cfg(test)]
 mod tests {
-    use super::RECALL_QUERY;
+    use super::{Backend, RECALL_QUERY, open_backend};
     use crate::{
-        AssertRequest, Palace, PalaceError, Position, RecallAllRequest, RecallRequest, RecallResult,
+        AssertRequest, FactRow, HistoryEntry, Op, Palace, PalaceError, Position, RecallAllRequest,
+        RecallRequest, RecallResult,
     };
+
+    #[test]
+    fn import_log_writes_entries_facts_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = open_backend(&dir.path().join("store.sqlite3")).unwrap();
+        let at = Position::from_slice(&[3, 5]);
+        let first = HistoryEntry {
+            seq: 1,
+            op: Op::Assert,
+            target_seq: None,
+            timeline: "main".into(),
+            observer: "observer".into(),
+            subject: "subject".into(),
+            key: Some("slot".into()),
+            at: at.clone(),
+            payload: b"data".to_vec(),
+            recorded_at: 123456,
+        };
+        let second = HistoryEntry {
+            seq: 2,
+            observer: "another-observer".into(),
+            subject: "another-subject".into(),
+            recorded_at: 123457,
+            ..first.clone()
+        };
+        let entries = vec![first, second];
+        let first_fact = FactRow {
+            fact_id: 1,
+            observer: "observer".into(),
+            subject: "subject".into(),
+            key: Some("slot".into()),
+            timeline: "main".into(),
+            payload: b"data".to_vec(),
+            valid_from: at,
+            valid_to: None,
+        };
+        let second_fact = FactRow {
+            fact_id: 2,
+            observer: "another-observer".into(),
+            subject: "another-subject".into(),
+            ..first_fact.clone()
+        };
+        let facts = vec![first_fact, second_fact];
+
+        backend.import_log("destination", &entries, &facts).unwrap();
+        assert_eq!(backend.read_log("destination").unwrap(), entries);
+        assert_eq!(backend.fact_rows("destination").unwrap(), facts);
+        assert_eq!(
+            super::head_seq(&backend.lock().unwrap(), "destination").unwrap(),
+            2
+        );
+        assert_eq!(backend.read_log("other").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn import_log_rolls_back_after_conversion_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = open_backend(&dir.path().join("store.sqlite3")).unwrap();
+        let first = HistoryEntry {
+            seq: 1,
+            op: Op::Assert,
+            target_seq: None,
+            timeline: "main".into(),
+            observer: "o".into(),
+            subject: "s".into(),
+            key: None,
+            at: Position::from_slice(&[1]),
+            payload: b"data".to_vec(),
+            recorded_at: 99,
+        };
+        let second = HistoryEntry {
+            seq: 2,
+            recorded_at: u64::MAX,
+            ..first.clone()
+        };
+        assert_eq!(
+            backend.import_log("destination", &[first, second], &[]),
+            Err(PalaceError::StoreUnavailable)
+        );
+        assert!(backend.read_log("destination").unwrap().is_empty());
+        assert_eq!(backend.worlds_rows("destination").unwrap(), 0);
+    }
+
+    #[test]
+    fn import_log_rejects_non_empty_world_without_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = open_backend(&dir.path().join("store.sqlite3")).unwrap();
+        let entry = HistoryEntry {
+            seq: 1,
+            op: Op::Assert,
+            target_seq: None,
+            timeline: "main".into(),
+            observer: "o".into(),
+            subject: "s".into(),
+            key: None,
+            at: Position::from_slice(&[1]),
+            payload: b"original".to_vec(),
+            recorded_at: 99,
+        };
+        backend
+            .import_log("destination", &[entry.clone()], &[])
+            .unwrap();
+        assert_eq!(
+            backend.import_log("destination", &[], &[]),
+            Err(PalaceError::ImportNotEmpty)
+        );
+        assert_eq!(backend.read_log("destination").unwrap(), vec![entry]);
+        assert_eq!(
+            super::head_seq(&backend.lock().unwrap(), "destination").unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_import_and_read_do_not_create_world() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = open_backend(&dir.path().join("store.sqlite3")).unwrap();
+        assert!(backend.read_log("destination").unwrap().is_empty());
+        backend.import_log("destination", &[], &[]).unwrap();
+        assert_eq!(backend.worlds_rows("destination").unwrap(), 0);
+        assert!(backend.read_log("destination").unwrap().is_empty());
+    }
 
     fn recall_at(palace: &Palace, at: &[i64]) -> RecallResult {
         palace
