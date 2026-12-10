@@ -102,13 +102,19 @@ impl Palace {
     }
 
     /// Exports one world's complete log as a version-1 JSON document.
-    pub fn export(&self, _world: &str) -> Result<Vec<u8>, PalaceError> {
-        Err(PalaceError::StoreUnavailable)
+    pub fn export(&self, world: &str) -> Result<Vec<u8>, PalaceError> {
+        require_non_empty("world", world)?;
+        let entries = self.backend.read_log(world)?;
+        Ok(crate::transfer::encode(&entries))
     }
 
     /// Imports a version-1 JSON log into an empty world.
-    pub fn import(&self, _world: &str, _document: &[u8]) -> Result<ImportResult, PalaceError> {
-        Err(PalaceError::StoreUnavailable)
+    pub fn import(&self, world: &str, document: &[u8]) -> Result<ImportResult, PalaceError> {
+        require_non_empty("world", world)?;
+        let (entries, facts) = crate::transfer::decode_and_validate(document)?;
+        self.backend.import_log(world, &entries, &facts)?;
+        let head_seq = entries.iter().map(|entry| entry.seq).max().unwrap_or(0);
+        Ok(ImportResult { head_seq })
     }
 
     /// Not part of the stable API; used by the conformance suite.
