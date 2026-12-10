@@ -31,7 +31,10 @@ fn workspace_matches_f1_floor() {
         "rusqlite = { version = \"0.43\", optional = true, features = [\"bundled\"] }\n\
          postgres = { version = \"0.19\", optional = true }\n\
          r2d2 = { version = \"0.8\", optional = true }\n\
-         r2d2_postgres = { version = \"0.18\", optional = true }"
+         r2d2_postgres = { version = \"0.18\", optional = true }\n\
+         serde = { version = \"1.0.230\", features = [\"derive\"] }\n\
+         serde_json = \"1.0.154\"\n\
+         base64 = \"0.23.1\""
     );
     assert_eq!(
         table_body(&package_manifest, "[dev-dependencies]"),

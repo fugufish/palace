@@ -1,8 +1,8 @@
 use crate::error::PalaceError;
 use crate::model::{
-    AssertRequest, AssertResult, FactRow, HistoryRequest, HistoryResult, InvalidateRequest,
-    InvalidateResult, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
-    RevertRequest, RevertResult,
+    AssertRequest, AssertResult, FactRow, HistoryEntry, HistoryRequest, HistoryResult,
+    ImportResult, InvalidateRequest, InvalidateResult, RecallAllRequest, RecallAllResult,
+    RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
 
 pub(crate) trait Backend: Send + Sync {
@@ -12,6 +12,13 @@ pub(crate) trait Backend: Send + Sync {
     fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError>;
     fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError>;
     fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError>;
+    fn read_log(&self, world: &str) -> Result<Vec<HistoryEntry>, PalaceError>;
+    fn import_log(
+        &self,
+        world: &str,
+        entries: &[HistoryEntry],
+        facts: &[FactRow],
+    ) -> Result<(), PalaceError>;
     fn worlds_rows(&self, world: &str) -> Result<i64, PalaceError>;
     fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError>;
     fn overwrite_fact_payload(
@@ -92,6 +99,16 @@ impl Palace {
     /// Returns the log entries for one observer-subject pair in sequence order.
     pub fn history(&self, request: HistoryRequest) -> Result<HistoryResult, PalaceError> {
         self.backend.history(&request)
+    }
+
+    /// Exports one world's complete log as a version-1 JSON document.
+    pub fn export(&self, _world: &str) -> Result<Vec<u8>, PalaceError> {
+        Err(PalaceError::StoreUnavailable)
+    }
+
+    /// Imports a version-1 JSON log into an empty world.
+    pub fn import(&self, _world: &str, _document: &[u8]) -> Result<ImportResult, PalaceError> {
+        Err(PalaceError::StoreUnavailable)
     }
 
     /// Not part of the stable API; used by the conformance suite.

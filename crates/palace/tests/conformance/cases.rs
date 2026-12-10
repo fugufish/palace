@@ -13,6 +13,248 @@ pub trait Harness {
     fn overwrite_fact_payload(&self, palace: &Palace, world: &str, fact_id: u64, payload: &[u8]);
 }
 
+fn transfer_history(palace: &Palace) {
+    let first = palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[1], &[0, 255]))
+        .unwrap();
+    palace
+        .assert(keyed(WORLD, "rand", "moiraine", "trust", &[4], b"later"))
+        .unwrap();
+    let ended = palace
+        .invalidate(invalidate(WORLD, first.fact_id, &[2]))
+        .unwrap();
+    palace.revert(revert(WORLD, ended.seq)).unwrap();
+    palace
+        .assert(unkeyed(WORLD, "rand", "lan", &[3], b"other"))
+        .unwrap();
+}
+
+fn transfer_document(entries: Vec<serde_json::Value>) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"version": 1, "entries": entries})).unwrap()
+}
+
+fn transfer_entry(seq: u64, op: &str, target_seq: Option<u64>) -> serde_json::Value {
+    serde_json::json!({"seq":seq,"op":op,"target_seq":target_seq,"timeline":"main",
+        "observer":"rand","subject":"moiraine","key":null,"at":[1],
+        "payload":"cA==","recorded_at":1700000000123_u64})
+}
+
+pub fn export_contains_every_entry_in_seq_order<H: Harness>() {
+    use base64::Engine;
+    let harness = H::new();
+    let palace = harness.open();
+    transfer_history(&palace);
+    let value: serde_json::Value = serde_json::from_slice(&palace.export(WORLD).unwrap()).unwrap();
+    assert_eq!(value["version"], 1);
+    assert!(value.get("world").is_none() && value.get("facts").is_none());
+    let entries = value["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    let mut source = Vec::new();
+    for subject in ["moiraine", "lan"] {
+        source.extend(
+            palace
+                .history(history_request(WORLD, "rand", subject))
+                .unwrap()
+                .entries,
+        );
+    }
+    source.sort_by_key(|entry| entry.seq);
+    for (wire, original) in entries.iter().zip(source.iter()) {
+        let op = match original.op {
+            Op::Assert => "assert",
+            Op::Invalidate => "invalidate",
+            Op::Revert => "revert",
+            _ => panic!("unexpected operation in history"),
+        };
+        assert_eq!(wire["seq"], original.seq);
+        assert_eq!(wire["op"], op);
+        assert_eq!(wire["target_seq"], serde_json::json!(original.target_seq));
+        assert_eq!(wire["timeline"], original.timeline);
+        assert_eq!(wire["observer"], original.observer);
+        assert_eq!(wire["subject"], original.subject);
+        assert_eq!(wire["key"], serde_json::json!(original.key));
+        assert_eq!(wire["at"], serde_json::json!(original.at.as_slice()));
+        assert_eq!(
+            wire["payload"],
+            base64::engine::general_purpose::STANDARD.encode(&original.payload)
+        );
+        assert_eq!(wire["recorded_at"], original.recorded_at);
+        assert_eq!(wire.as_object().unwrap().len(), 10);
+    }
+}
+
+pub fn export_then_import_preserves_recall_and_history<H: Harness>() {
+    let source_harness = H::new();
+    let source = source_harness.open();
+    transfer_history(&source);
+    let document = source.export(WORLD).unwrap();
+    let target_harness = H::new();
+    let target = target_harness.open();
+    assert_eq!(target.import(WORLD, &document).unwrap().head_seq, 5);
+    for subject in ["moiraine", "lan"] {
+        assert_eq!(
+            source
+                .history(history_request(WORLD, "rand", subject))
+                .unwrap(),
+            target
+                .history(history_request(WORLD, "rand", subject))
+                .unwrap()
+        );
+        for seq in [None, Some(0), Some(1), Some(3), Some(5)] {
+            for at in [&[1][..], &[3][..], &[5][..]] {
+                let mut request = recall_request(WORLD, "rand", subject, at);
+                request.with_previous = true;
+                request.as_of_seq = seq;
+                assert_eq!(
+                    source.recall(request.clone()).unwrap(),
+                    target.recall(request).unwrap()
+                );
+            }
+        }
+    }
+    for seq in [None, Some(0), Some(3), Some(5)] {
+        let mut request = recall_all_request(WORLD, "rand", &[5]);
+        request.as_of_seq = seq;
+        assert_eq!(
+            source.recall_all(request.clone()).unwrap(),
+            target.recall_all(request).unwrap()
+        );
+    }
+    assert_eq!(
+        source_harness.fact_rows(&source, WORLD),
+        target_harness.fact_rows(&target, WORLD)
+    );
+}
+
+pub fn import_rejects_invalid_documents<H: Harness>() {
+    let harness = H::new();
+    let target = harness.open();
+    let one = transfer_entry(1, "assert", None);
+    let mut wrong_timeline = one.clone();
+    wrong_timeline["timeline"] = serde_json::json!("other");
+    let mut bad_base64 = one.clone();
+    bad_base64["payload"] = serde_json::json!("!");
+    let mut empty_observer = one.clone();
+    empty_observer["observer"] = serde_json::json!("");
+    let mut duplicate_key = one.clone();
+    duplicate_key["key"] = serde_json::json!("slot");
+    let mut duplicate_key2 = transfer_entry(2, "assert", None);
+    duplicate_key2["key"] = serde_json::json!("slot");
+    let mut out_of_range = transfer_entry(2, "invalidate", Some(1));
+    out_of_range["at"] = serde_json::json!([0]);
+    let documents = vec![
+        b"{".to_vec(),
+        serde_json::to_vec(&serde_json::json!({"version":2,"entries":[]})).unwrap(),
+        transfer_document(vec![wrong_timeline]),
+        transfer_document(vec![one.clone(), transfer_entry(3, "assert", None)]),
+        transfer_document(vec![one.clone(), one.clone()]),
+        transfer_document(vec![transfer_entry(1, "revert", Some(99))]),
+        transfer_document(vec![transfer_entry(1, "revert", None)]),
+        transfer_document(vec![duplicate_key, duplicate_key2]),
+        transfer_document(vec![one.clone(), out_of_range]),
+        transfer_document(vec![bad_base64]),
+        transfer_document(vec![empty_observer]),
+    ];
+    for document in documents {
+        assert_eq!(
+            target.import(WORLD, &document),
+            Err(PalaceError::ImportInvalid)
+        );
+        let history = target
+            .history(history_request(WORLD, "rand", "moiraine"))
+            .unwrap();
+        assert_eq!(history.as_of_seq, 0);
+        assert!(history.entries.is_empty());
+        assert_eq!(harness.worlds_rows(&target, WORLD), 0);
+    }
+}
+
+pub fn import_out_of_order_entries_replays_in_seq_order<H: Harness>() {
+    let harness = H::new();
+    let target = harness.open();
+    let document = transfer_document(vec![
+        transfer_entry(2, "assert", None),
+        transfer_entry(1, "assert", None),
+    ]);
+    assert_eq!(target.import(WORLD, &document).unwrap().head_seq, 2);
+    let history = target
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    assert_eq!(
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.seq)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        harness
+            .fact_rows(&target, WORLD)
+            .iter()
+            .map(|row| row.fact_id)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+}
+
+pub fn import_into_non_empty_world_is_not_empty<H: Harness>() {
+    let harness = H::new();
+    let target = harness.open();
+    target
+        .assert(unkeyed(WORLD, "rand", "moiraine", &[1], b"original"))
+        .unwrap();
+    let before = target
+        .history(history_request(WORLD, "rand", "moiraine"))
+        .unwrap();
+    let facts = harness.fact_rows(&target, WORLD);
+    assert_eq!(
+        target.import(
+            WORLD,
+            &transfer_document(vec![transfer_entry(1, "assert", None)])
+        ),
+        Err(PalaceError::ImportNotEmpty)
+    );
+    assert_eq!(
+        target
+            .history(history_request(WORLD, "rand", "moiraine"))
+            .unwrap(),
+        before
+    );
+    assert_eq!(harness.fact_rows(&target, WORLD), facts);
+    assert_eq!(harness.worlds_rows(&target, WORLD), 1);
+}
+
+pub fn import_then_assert_continues_seq<H: Harness>() {
+    let harness = H::new();
+    let target = harness.open();
+    let document = transfer_document(vec![
+        transfer_entry(1, "assert", None),
+        transfer_entry(2, "assert", None),
+    ]);
+    let imported = target.import(WORLD, &document).unwrap();
+    assert_eq!(imported.head_seq, 2);
+    let next = target
+        .assert(unkeyed(WORLD, "rand", "lan", &[2], b"next"))
+        .unwrap();
+    assert_eq!(next.seq, imported.head_seq + 1);
+}
+
+pub fn export_empty_world_is_valid_empty_document<H: Harness>() {
+    let harness = H::new();
+    let source = harness.open();
+    let document = source.export(WORLD).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&document).unwrap(),
+        serde_json::json!({"version":1,"entries":[]})
+    );
+    assert_eq!(harness.worlds_rows(&source, WORLD), 0);
+    let target_harness = H::new();
+    let target = target_harness.open();
+    assert_eq!(target.import(WORLD, &document).unwrap().head_seq, 0);
+    assert_eq!(target_harness.worlds_rows(&target, WORLD), 0);
+}
+
 pub fn reopen_is_idempotent<H: Harness>() {
     let harness = H::new();
     let first = harness.open();

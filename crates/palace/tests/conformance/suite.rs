@@ -1,6 +1,34 @@
 macro_rules! conformance_suite {
     ($harness:ty) => {
         #[test]
+        fn export_contains_every_entry_in_seq_order() {
+            cases::export_contains_every_entry_in_seq_order::<$harness>();
+        }
+        #[test]
+        fn export_then_import_preserves_recall_and_history() {
+            cases::export_then_import_preserves_recall_and_history::<$harness>();
+        }
+        #[test]
+        fn import_rejects_invalid_documents() {
+            cases::import_rejects_invalid_documents::<$harness>();
+        }
+        #[test]
+        fn import_out_of_order_entries_replays_in_seq_order() {
+            cases::import_out_of_order_entries_replays_in_seq_order::<$harness>();
+        }
+        #[test]
+        fn import_into_non_empty_world_is_not_empty() {
+            cases::import_into_non_empty_world_is_not_empty::<$harness>();
+        }
+        #[test]
+        fn import_then_assert_continues_seq() {
+            cases::import_then_assert_continues_seq::<$harness>();
+        }
+        #[test]
+        fn export_empty_world_is_valid_empty_document() {
+            cases::export_empty_world_is_valid_empty_document::<$harness>();
+        }
+        #[test]
         fn reopen_is_idempotent() {
             cases::reopen_is_idempotent::<$harness>();
         }

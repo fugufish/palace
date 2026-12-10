@@ -243,6 +243,13 @@ pub struct HistoryEntry {
     pub recorded_at: u64,
 }
 
+/// The outcome of a successful import.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportResult {
+    /// Log head after import, or zero for an empty document.
+    pub head_seq: u64,
+}
+
 /// One ordered Postgres migration batch.
 #[cfg(feature = "postgres")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

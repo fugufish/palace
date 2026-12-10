@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::chain::{earlier_for, previous_id};
+use crate::clock::recorded_at_millis;
 use crate::error::PalaceError;
 use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
@@ -14,7 +15,6 @@ use crate::model::{
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
     RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
-use crate::clock::recorded_at_millis;
 use crate::palace::{Backend, Palace, require_non_empty};
 use crate::position::Position;
 use crate::replay::{LogEntry, ReplayError, ReplayedFact, held_at, inactive_seqs, replay_pair};
@@ -145,6 +145,19 @@ impl SqliteBackend {
 }
 
 impl Backend for SqliteBackend {
+    fn read_log(&self, _world: &str) -> Result<Vec<HistoryEntry>, PalaceError> {
+        Err(PalaceError::StoreUnavailable)
+    }
+
+    fn import_log(
+        &self,
+        _world: &str,
+        _entries: &[HistoryEntry],
+        _facts: &[FactRow],
+    ) -> Result<(), PalaceError> {
+        Err(PalaceError::StoreUnavailable)
+    }
+
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
         require_non_empty("world", &request.world)?;
         require_non_empty("observer", &request.observer)?;

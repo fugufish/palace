@@ -112,6 +112,19 @@ pub(crate) fn open(url: &str) -> Result<Palace, PalaceError> {
 }
 
 impl Backend for PostgresBackend {
+    fn read_log(&self, _world: &str) -> Result<Vec<HistoryEntry>, PalaceError> {
+        Err(PalaceError::StoreUnavailable)
+    }
+
+    fn import_log(
+        &self,
+        _world: &str,
+        _entries: &[HistoryEntry],
+        _facts: &[FactRow],
+    ) -> Result<(), PalaceError> {
+        Err(PalaceError::StoreUnavailable)
+    }
+
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
         require_non_empty("world", &request.world)?;
         require_non_empty("observer", &request.observer)?;
