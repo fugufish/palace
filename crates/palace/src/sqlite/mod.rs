@@ -3,7 +3,6 @@ mod schema;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -15,7 +14,8 @@ use crate::model::{
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
     RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
-use crate::palace::{Backend, Palace};
+use crate::clock::recorded_at_millis;
+use crate::palace::{Backend, Palace, require_non_empty};
 use crate::position::Position;
 use crate::replay::{LogEntry, ReplayError, ReplayedFact, held_at, inactive_seqs, replay_pair};
 use crate::slot::{KeyedAssertPlan, SlotFact, plan_keyed_assert};
@@ -227,14 +227,6 @@ impl Backend for SqliteBackend {
     }
 }
 
-fn require_non_empty(_name: &str, value: &str) -> Result<(), PalaceError> {
-    if value.is_empty() {
-        Err(PalaceError::EmptyArgument)
-    } else {
-        Ok(())
-    }
-}
-
 fn end_tx<T>(tx: Transaction<'_>, result: Result<T, PalaceError>) -> Result<T, PalaceError> {
     match result {
         Ok(value) => {
@@ -286,14 +278,6 @@ fn head_seq(conn: &Connection, world: &str) -> Result<i64, PalaceError> {
 
 fn u64_from_i64(value: i64) -> Result<u64, PalaceError> {
     u64::try_from(value).map_err(|_| PalaceError::StoreUnavailable)
-}
-
-fn recorded_at_millis() -> Result<i64, PalaceError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| PalaceError::StoreUnavailable)?
-        .as_millis();
-    i64::try_from(millis).map_err(|_| PalaceError::StoreUnavailable)
 }
 
 fn insert_assert(conn: &Connection, request: &AssertRequest) -> Result<AssertResult, PalaceError> {

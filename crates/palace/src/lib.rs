@@ -5,6 +5,8 @@
 
 /// Earlier facts in a keyed slot, nearest first.
 mod chain;
+/// Shared timestamp helper.
+mod clock;
 /// Errors returned by Palace operations.
 pub mod error;
 /// Pure plan for ending a held fact.
@@ -15,6 +17,9 @@ mod model;
 mod palace;
 /// Ordered positions in a temporal memory graph.
 pub mod position;
+/// Postgres storage.
+#[cfg(feature = "postgres")]
+mod postgres;
 /// Pure replay of one observer-subject pair's log.
 mod replay;
 /// Pure plan for a keyed assert.
@@ -31,6 +36,8 @@ pub use model::{
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
     RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
+#[cfg(feature = "postgres")]
+pub use model::PostgresMigration;
 pub use palace::Palace;
 pub use position::Position;
 

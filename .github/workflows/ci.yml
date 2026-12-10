@@ -14,5 +14,9 @@ jobs:
         uses: actions/checkout@v7
       - name: rust
         uses: dtolnay/rust-toolchain@1.91
+      - name: compose up
+        run: docker compose up -d --wait
       - name: cargo test
         run: cargo test
+        env:
+          PALACE_TEST_POSTGRES_URL: postgres://palace:palace@127.0.0.1:5432/palace

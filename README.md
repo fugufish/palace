@@ -1,6 +1,6 @@
 # Palace
 
-Palace is a temporal memory. It stores what an observer knows about a subject at a position, and records every change in an append-only log. The store is SQLite now; Postgres is planned.
+Palace is a temporal memory. It stores what an observer knows about a subject at a position, and records every change in an append-only log. SQLite (the default) and Postgres (behind the off-by-default `postgres` Cargo feature) are supported.
 
 ## Example
 
@@ -116,6 +116,26 @@ assert!(current.memories.is_empty());
 drop(store);
 let _ = std::fs::remove_file(&path);
 ```
+
+## Postgres
+
+Enable the `postgres` feature in your `Cargo.toml`:
+
+```toml
+palace = { path = "crates/palace", features = ["postgres"] }
+```
+
+Open a store with the blocking, pooled API. Opening runs Palace's Postgres migrations; a closed or unreachable server returns `store_unavailable`.
+
+```rust,ignore
+use palace::Palace;
+
+let store = Palace::open_postgres("postgres://...").expect("open postgres store");
+```
+
+Hosts that run migrations themselves can apply the batches from `Palace::postgres_migrations()` in version order, ideally in a transaction under advisory lock `8097872770524053505`. See [docs/README.md](docs/README.md) for details.
+
+Contributors can find test suite instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 

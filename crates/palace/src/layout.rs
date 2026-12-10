@@ -28,11 +28,14 @@ fn workspace_matches_f1_floor() {
     assert!(package_manifest.contains("edition = \"2024\""));
     assert_eq!(
         table_body(&package_manifest, "[dependencies]"),
-        "rusqlite = { version = \"0.43\", optional = true, features = [\"bundled\"] }"
+        "rusqlite = { version = \"0.43\", optional = true, features = [\"bundled\"] }\n\
+         postgres = { version = \"0.19\", optional = true }\n\
+         r2d2 = { version = \"0.8\", optional = true }\n\
+         r2d2_postgres = { version = \"0.18\", optional = true }"
     );
     assert_eq!(
         table_body(&package_manifest, "[dev-dependencies]"),
-        "tempfile = \"3\"\nproptest = \"1.12\""
+        "tempfile = \"3\"\nproptest = \"1.12\"\npalace = { path = \".\", features = [\"postgres\"] }\npostgres = { version = \"0.19\" }"
     );
 
     let workspace_manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
@@ -46,14 +49,15 @@ fn workspace_matches_f1_floor() {
 
 #[test]
 fn default_features_enable_sqlite_only() {
-    assert!(cfg!(feature = "sqlite"));
-    assert!(cfg!(not(feature = "postgres")));
+    // The self dev-dependency enables `postgres` for the `cargo test` build, unlike
+    // `cargo build`'s default, which stays SQLite-only per the manifest assertion below.
+    assert!(cfg!(feature = "sqlite") && cfg!(feature = "postgres"));
 
     let (package, _) = paths();
     let manifest = fs::read_to_string(package.join("Cargo.toml")).unwrap();
     assert_eq!(
         table_body(&manifest, "[features]"),
-        "default = [\"sqlite\"]\nsqlite = [\"dep:rusqlite\"]\npostgres = []"
+        "default = [\"sqlite\"]\nsqlite = [\"dep:rusqlite\"]\npostgres = [\"dep:postgres\", \"dep:r2d2\", \"dep:r2d2_postgres\"]"
     );
 }
 
@@ -73,15 +77,38 @@ fn ci_workflow_runs_cargo_test_on_rust_1_91() {
     ] {
         assert!(workflow.contains(clause), "missing {clause}");
     }
-    for forbidden in [
-        "services:",
-        "compose",
-        "mix test",
-        "elixir",
-        "PALACE_TEST_POSTGRES_URL",
-        "--features",
-        "--all-features",
-    ] {
+    for required in ["compose", "PALACE_TEST_POSTGRES_URL"] {
+        assert!(workflow.contains(required), "missing {required}");
+    }
+    for forbidden in ["services:", "mix test", "elixir", "--features", "--all-features"] {
         assert!(!workflow.contains(forbidden), "forbidden {forbidden}");
     }
+
+    let compose = fs::read_to_string(root.join("compose.yaml")).expect("compose.yaml must exist");
+    assert!(compose.contains("image: postgres:16"));
+}
+
+#[test]
+fn compose_file_pins_postgres_16() {
+    let (_, root) = paths();
+    let compose = fs::read_to_string(root.join("compose.yaml")).expect("compose.yaml must exist");
+    assert!(compose.contains("image: postgres:16"));
+}
+
+#[test]
+fn contributing_explains_postgres_tests() {
+    let (_, root) = paths();
+    let contributing =
+        fs::read_to_string(root.join("CONTRIBUTING.md")).expect("CONTRIBUTING.md must exist");
+    for clause in ["compose.yaml", "PALACE_TEST_POSTGRES_URL", "cargo test"] {
+        assert!(contributing.contains(clause), "missing {clause}");
+    }
+}
+
+#[test]
+fn maestro_test_command_is_cargo_test() {
+    let (_, root) = paths();
+    let config =
+        fs::read_to_string(root.join(".maestro/config.yml")).expect(".maestro/config.yml must exist");
+    assert!(config.contains("test_command: cargo test"));
 }
