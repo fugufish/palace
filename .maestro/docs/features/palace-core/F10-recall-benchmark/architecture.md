@@ -1,5 +1,5 @@
 # Recall benchmark
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Recall benchmark (#14)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@a1666965d0c2e1605e08ea5aa130e4b6a72eb488
 **User-visible:** no — developer command only, no UI or public API change
