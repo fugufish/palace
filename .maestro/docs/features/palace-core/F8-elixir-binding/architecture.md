@@ -1,5 +1,5 @@
 # Elixir binding
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Elixir binding (#12)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@c5f861015332332d9f7024d50e6b28a61bee2c57
 **User-visible:** no — library API only; the PRD says F8 changes no user interface. It adds an Elixir package, not a product surface.
