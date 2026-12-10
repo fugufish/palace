@@ -10,5 +10,9 @@ mod canonical;
 mod cases;
 #[path = "conformance/model_check.rs"]
 mod model_check;
+#[path = "conformance/postgres.rs"]
+mod postgres;
 #[path = "conformance/sqlite.rs"]
 mod sqlite;
+#[path = "conformance/suite.rs"]
+mod suite;

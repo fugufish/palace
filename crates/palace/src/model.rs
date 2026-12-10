@@ -243,6 +243,16 @@ pub struct HistoryEntry {
     pub recorded_at: u64,
 }
 
+/// One ordered Postgres migration batch.
+#[cfg(feature = "postgres")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PostgresMigration {
+    /// Schema version this batch leaves the database at.
+    pub version: i64,
+    /// SQL statements this batch runs, in order.
+    pub statements: &'static str,
+}
+
 /// One `facts` row, including a row that is not held at a query position.
 ///
 /// Not part of the stable API. The conformance suite compares these rows with

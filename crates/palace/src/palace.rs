@@ -39,6 +39,22 @@ impl Palace {
         crate::sqlite::open(path.as_ref())
     }
 
+    /// Opens a Postgres store at `url`, creating the schema when needed.
+    #[cfg(feature = "postgres")]
+    pub fn open_postgres(url: &str) -> Result<Palace, PalaceError> {
+        crate::postgres::open(url)
+    }
+
+    /// Returns the ordered Postgres migration batches.
+    ///
+    /// Each batch is forward-only and includes the `schema_version` write. Open takes
+    /// advisory lock `8097872770524053505` before applying them; a host running these
+    /// batches itself should take that same lock in its own transaction.
+    #[cfg(feature = "postgres")]
+    pub fn postgres_migrations() -> &'static [crate::model::PostgresMigration] {
+        crate::postgres::schema::migrations()
+    }
+
     /// Records one memory and returns its fact id and sequence number.
     pub fn assert(&self, request: AssertRequest) -> Result<AssertResult, PalaceError> {
         self.backend.assert(&request)
@@ -99,5 +115,14 @@ impl Palace {
         payload: &[u8],
     ) -> Result<(), PalaceError> {
         self.backend.overwrite_fact_payload(world, fact_id, payload)
+    }
+}
+
+/// Returns `EmptyArgument` when `value` is empty; `name` is unused but documents the field.
+pub(crate) fn require_non_empty(_name: &str, value: &str) -> Result<(), PalaceError> {
+    if value.is_empty() {
+        Err(PalaceError::EmptyArgument)
+    } else {
+        Ok(())
     }
 }
