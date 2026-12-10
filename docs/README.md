@@ -16,6 +16,8 @@ F5 adds `Palace::revert`, which appends a revert entry and rebuilds the affected
 
 F6 adds `Palace::open_postgres`, a Postgres store behind the `postgres` crate feature, which stays off by default; `default` remains `["sqlite"]`. `Palace::postgres_migrations()` exposes ordered migration batches for host-run migrations. Apply them in version order in a transaction while holding advisory lock `8097872770524053505`, the lock `open_postgres` takes. `cargo test` runs the Postgres suite too, against the database `compose.yaml` starts (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
+F7 adds [`Palace::export`](../crates/palace/src/palace.rs) and [`Palace::import`](../crates/palace/src/palace.rs), with [`ImportResult`](../crates/palace/src/model.rs) reporting the imported log head. Export returns a version-1 JSON document containing the world's complete log; exporting an empty world returns a valid empty document without creating a world. Import accepts a document only for an empty destination: a non-empty destination returns `import_not_empty`, while an invalid document returns `import_invalid` and leaves the destination unchanged. Import preserves the entries' original sequence numbers and `recorded_at` values; after importing entries through sequence N, the next write receives sequence N+1. The format supports moving a world between SQLite and Postgres. Postgres tests use the existing Compose setup described in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
 ## Build and test
 
 Install Rust 1.91 or newer, then run from the repository root:
