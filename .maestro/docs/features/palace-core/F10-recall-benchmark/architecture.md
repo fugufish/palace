@@ -12,7 +12,7 @@ Verified project facts at `a166696`: `Palace::open_sqlite(path)`, `Palace::open_
 
 ### Ship a Cargo example using the public API
 
-Add `crates/palace/examples/recall_bench.rs` and declare `[[example]] name = "recall_bench"` with `required-features = ["postgres"]` in the crate manifest. Run from the repository root with `cargo run --release --example recall_bench --features postgres`. The explicit flag is required for a reliable normal `cargo run`: the default features enable SQLite only. The self dev-dependency enables Postgres for the test build, but is not a contract for the normal run command. The example uses existing dev-dependencies, so no dependency or lockfile additions are needed. Document the command and the required `PALACE_TEST_POSTGRES_URL` in a README Benchmark subsection and/or the contributor command list.
+Add `crates/palace/examples/recall_bench.rs` and declare `[[example]] name = "recall_bench"` with `required-features = ["postgres"]` in the crate manifest. Run from the repository root with `cargo run --release --example recall_bench --features postgres`. The explicit flag is required for a reliable normal `cargo run`: the default features enable SQLite only. The self dev-dependency enables Postgres for the test build, but is not a contract for the normal run command. The example uses existing dev-dependencies, so no dependency or lockfile additions are needed. Add a README "Benchmark" subsection with the command and required `PALACE_TEST_POSTGRES_URL`, plus one command line in `CONTRIBUTING.md`.
 
 Rejected: A Criterion harness, bench target, private store access, or a new CLI crate adds dependencies or a second access path without helping this fixed workload.
 
@@ -56,7 +56,7 @@ Missing or empty `PALACE_TEST_POSTGRES_URL` fails before any work. A failed temp
 | PRD criterion | Verification |
 | --- | --- |
 | Fixed 10,000-key dataset; current-state recall on both stores; 10,000 results and duration per backend; exit 0. | Compile the example with `cargo check --example recall_bench --features postgres`, then manually run the documented release command against the Compose Postgres database. Confirm two lines with `facts=10000` and durations. The example's count checks fail the process if either backend returns another count. Existing SQLite and Postgres query-plan tests verify `facts_lookup` for this recall path. |
-| Unset `PALACE_TEST_POSTGRES_URL` exits non-zero and names it. | Run the built example with the variable removed and check stderr and exit status. A small integration test may exercise this command if practical; avoid repeating the full seed in an automated test. |
+| Unset `PALACE_TEST_POSTGRES_URL` exits non-zero and names it. | Run the built example with the variable removed, manually or in a QA script, and check stderr and exit status. No automated integration test is needed for this command. |
 | No required PR job fails because of recall duration. | Review `.github/workflows/ci.yml` and `crates/palace/src/layout.rs`; leave CI unchanged. `cargo test` checks compilation and existing conformance behavior, without running a timed benchmark or comparing a threshold. |
 
 ## Risks
