@@ -1,11 +1,11 @@
 # QA Plan: Postgres backend
-**Status:** Approved
+**Status:** Draft
 **Feature:** F6 Postgres backend (#10)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@2d15c2d4dd989ccb0eef409b7e90240fd1d7ba64
 
 ## Scope
 
-Plan covers all 16 F6 acceptance criteria. The approved architecture says `User-visible: no`: this is a library API and contributor-tooling change, so no scenario is user-facing and no Sign-off readiness section applies. Automated tests use the same F2–F5 conformance case bodies against SQLite and Postgres plus Postgres-specific unit and layout tests. Start Postgres from the repository root with `docker compose up -d --wait`, set `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:5432/palace`, and run `cargo test`. The project assigns no Postgres port with `maestro ports` (that command assigns only the Maestro serve port, 27020). Each Postgres test creates and drops its own schema; `docker compose down -v` removes leftovers after an interrupted run.
+Plan covers all 16 F6 acceptance criteria. The approved architecture says `User-visible: no`: this is a library API and contributor-tooling change, so no scenario is user-facing and no Sign-off readiness section applies. Automated tests use the same F2–F5 conformance case bodies against SQLite and Postgres plus Postgres-specific unit and layout tests. Start Postgres from the repository root with `docker compose up -d --wait`; `compose.yaml` publishes a configurable host port (`"${PALACE_PG_PORT:-5432}:5432"`), so set `PALACE_PG_PORT` to a free port when 5432 is taken. Then set `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:${PALACE_PG_PORT:-5432}/palace` and run `cargo test`. The project assigns no Postgres port with `maestro ports` (that command assigns only the Maestro serve port, 27020). Each Postgres test creates and drops its own schema; `docker compose down -v` removes leftovers after an interrupted run.
 
 ## Scenarios
 
@@ -15,7 +15,7 @@ Plan covers all 16 F6 acceptance criteria. The approved architecture says `User-
 | S2 | With 1,000 live facts and sequential scans disabled locally for EXPLAIN, current-state recall's plan names `facts_lookup`, reads `facts`, and does not read `log`. | F6 AC2 | automated | n | `crates/palace/src/postgres/mod.rs` :: `current_state_recall_uses_facts_lookup_index`; `cargo test` |
 | S3 | Plain `cargo test` includes Postgres cases without ignored or feature-gated skips; when `PALACE_TEST_POSTGRES_URL` is unset, the process exits non-zero and names that variable. | F6 AC3 | automated | n | `crates/palace/tests/conformance/postgres.rs` :: `suite::conformance_suite!(Postgres)` and unit-test URL helper; `cargo test` with `PALACE_TEST_POSTGRES_URL` unset (expected failure) |
 | S4 | Opening a closed local port returns `store_unavailable` in under three seconds. | F6 AC4 | automated | n | `crates/palace/src/postgres/mod.rs` :: `open_closed_port_is_store_unavailable`; `cargo test` |
-| S5 | Compose pins Postgres 16 and the conformance suite passes against its database. | F6 AC5 | automated | n | `crates/palace/src/layout.rs` :: `compose_file_pins_postgres_16`; Postgres conformance macro in `crates/palace/tests/conformance/postgres.rs`; `PALACE_TEST_POSTGRES_URL=... cargo test` |
+| S5 | Compose pins the image `postgres:16` and publishes a configurable host port (`"${PALACE_PG_PORT:-5432}:5432"`), and the conformance suite passes against its database. | F6 AC5 | automated | n | `crates/palace/src/layout.rs` :: `compose_file_pins_postgres_16`; Postgres conformance macro in `crates/palace/tests/conformance/postgres.rs`; `PALACE_TEST_POSTGRES_URL=... cargo test` |
 | S6 | Twenty concurrent writers on one world all return successfully and all twenty asserts appear in history. | F6 AC6 | automated | n | `crates/palace/src/postgres/mod.rs` :: `twenty_writers_store_every_assert`; `cargo test` |
 | S7 | While the twenty writers run and after they finish, committed sequence prefixes have no gaps and final sequences are contiguous from 1 through 20. | F6 AC7 | automated | n | `crates/palace/src/postgres/mod.rs` :: `twenty_writers_store_every_assert`; `cargo test` |
 | S8 | Each writer's returned fact id equals its assigned sequence number. | F6 AC8 | automated | n | `crates/palace/src/postgres/mod.rs` :: `twenty_writers_store_every_assert`; `cargo test` |
@@ -38,11 +38,11 @@ None.
 
 ### Flags and config
 
-Run plain `cargo test` with `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:5432/palace`. Do not pass `--features` or `--all-features`; the package's default features must remain SQLite-only, while its self dev-dependency enables Postgres test coverage. Also verify the unset-URL failure separately by unsetting `PALACE_TEST_POSTGRES_URL`; expect a non-zero exit that names the variable, not ignored cases.
+Run plain `cargo test` with `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:${PALACE_PG_PORT:-5432}/palace`. Do not pass `--features` or `--all-features`; the package's default features must remain SQLite-only, while its self dev-dependency enables Postgres test coverage. Also verify the unset-URL failure separately by unsetting `PALACE_TEST_POSTGRES_URL`; expect a non-zero exit that names the variable, not ignored cases.
 
 ### Services
 
-Start Postgres 16 from `compose.yaml` with `docker compose up -d --wait`. It publishes `5432:5432` and configures user `palace`, password `palace`, and database `palace`. Set `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:5432/palace`. `maestro ports` assigns no Postgres port; it assigns only the Maestro serve port 27020.
+Start Postgres 16 from `compose.yaml` with `docker compose up -d --wait`. It pins the image `postgres:16` and publishes a configurable host port (`"${PALACE_PG_PORT:-5432}:5432"`), so run `PALACE_PG_PORT=<free port> docker compose up -d --wait` when 5432 is taken. It configures user `palace`, password `palace`, and database `palace`. Set `PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:${PALACE_PG_PORT:-5432}/palace`. `maestro ports` assigns no Postgres port; it assigns only the Maestro serve port 27020.
 
 ### Stubs and reset
 
@@ -53,6 +53,8 @@ No stubs are needed. Tests isolate database objects in per-test schemas and drop
 ```sh
 docker compose up -d --wait
 ```
+
+Optionally set a free host port when 5432 is taken: `PALACE_PG_PORT=<free port> docker compose up -d --wait`.
 
 ## Coverage map (criterion -> scenarios)
 
@@ -84,4 +86,4 @@ docker compose up -d --wait
 - **Lock scope:** A global Rust mutex or pool bottleneck could make world B wait behind world A. S10–S12 verify database row-lock behavior through `pg_locks` and completion ordering.
 - **Migration safety:** Host-applied batches, library opens, and newer schema rejection must agree without rerunning DDL or mutating rows. S13 checks version and data invariance.
 - **CI/layout guard interaction:** The prior layout assertion forbade Compose and `PALACE_TEST_POSTGRES_URL` in CI. Its update must allow the intended workflow and still assert SQLite-only defaults; a passing file-shape check does not substitute for the actual CI run. S15 includes both checks and the workflow result.
-- **Compose port collision:** Postgres binds the fixed host port 5432. Two worktrees running Compose at once would collide on that port, so avoid concurrent Compose runs for this feature or stop one before starting the other.
+- **Compose host port:** Postgres publishes host port `${PALACE_PG_PORT:-5432}`. Pick a free `PALACE_PG_PORT` when 5432 is taken, and keep `PALACE_TEST_POSTGRES_URL` on the same port.

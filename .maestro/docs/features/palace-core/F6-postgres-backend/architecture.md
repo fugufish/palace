@@ -1,5 +1,5 @@
 # Postgres backend
-**Status:** Approved
+**Status:** Draft
 **Feature:** F6 Postgres backend (#10)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@2d15c2d4dd989ccb0eef409b7e90240fd1d7ba64
 **User-visible:** no — library API and contributor tooling only; the PRD says F6 changes no user interface
@@ -207,7 +207,7 @@ services:
       POSTGRES_PASSWORD: palace
       POSTGRES_DB: palace
     ports:
-      - "5432:5432"
+      - "${PALACE_PG_PORT:-5432}:5432"
     command: ["postgres", "-c", "max_connections=200"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U palace -d palace"]
@@ -216,20 +216,21 @@ services:
       retries: 20
 ```
 
-The image tag is the Postgres 16 major, which is the Q5 floor. `max_connections` is 200 so parallel tests plus the 20-writer spike stay under the limit. The default of 100 is the risk this number removes.
+The image tag is the Postgres 16 major, which is the Q5 floor. `max_connections` is 200 so parallel tests plus the 20-writer spike stay under the limit. The default of 100 is the risk this number removes. The host port is `${PALACE_PG_PORT:-5432}`: Compose substitutes the `PALACE_PG_PORT` environment variable when the contributor's shell has it set and falls back to `5432` otherwise. The container's own port stays `5432`; only the host-side mapping is configurable. No Rust code reads `PALACE_PG_PORT` — it is a shell-and-Compose-only variable, same as `PALACE_TEST_POSTGRES_URL` is test-only.
 
-`CONTRIBUTING.md` at the repository root tells a contributor to start that file (`docker compose up -d --wait`), export
+`CONTRIBUTING.md` at the repository root tells a contributor to start that file (`docker compose up -d --wait`), and that if port 5432 is already in use on their machine, to export `PALACE_PG_PORT` to a free port before starting Compose, e.g. `PALACE_PG_PORT=5433 docker compose up -d --wait`, then export `PALACE_TEST_POSTGRES_URL` using that same port:
 
 ```text
-PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:5432/palace
+PALACE_TEST_POSTGRES_URL=postgres://palace:palace@127.0.0.1:${PALACE_PG_PORT:-5432}/palace
 ```
 
 and run `cargo test` from the repository root with no extra flags. It says an unset variable fails the run and names `PALACE_TEST_POSTGRES_URL`. It says `docker compose down` stops the server and `docker compose down -v` drops leftover schemas. Docker is the PRD's external dependency for the Compose file.
 
-`.github/workflows/ci.yml` keeps the F1 job (pull request and push to `main`, `ubuntu-latest`, `actions/checkout@v7`, `dtolnay/rust-toolchain@1.91`). It adds a step `docker compose up -d --wait` and sets `PALACE_TEST_POSTGRES_URL` on the existing `run: cargo test` step. The workflow text does not contain `services:`, `--features`, `--all-features`, `mix test`, or `elixir`. The database comes from the repository's Compose file, not from a GitHub Actions service container.
+`.github/workflows/ci.yml` keeps the F1 job (pull request and push to `main`, `ubuntu-latest`, `actions/checkout@v7`, `dtolnay/rust-toolchain@1.91`). It adds a step `docker compose up -d --wait` and sets `PALACE_TEST_POSTGRES_URL` on the existing `run: cargo test` step. CI sets no `PALACE_PG_PORT`, so Compose's default applies and the runner's port 5432 is always free; the URL on that step stays the literal `postgres://palace:palace@127.0.0.1:5432/palace`. The workflow text does not contain `services:`, `--features`, `--all-features`, `mix test`, or `elixir`. The database comes from the repository's Compose file, not from a GitHub Actions service container.
 
-`layout.rs` is updated in that same change. The CI test still requires the F1 clauses and `run: cargo test`. It starts requiring `compose` and `PALACE_TEST_POSTGRES_URL`. It stops forbidding those two strings. It still forbids `services:`, `--features`, `--all-features`, `mix test`, and `elixir`. It also reads `compose.yaml` and requires `image: postgres:16`, reads `CONTRIBUTING.md` and requires the variable name and `cargo test`, and reads `.maestro/config.yml` and requires `test_command: cargo test`. `config.yml` is not edited. The dependency and feature tables in `workspace_matches_f1_floor` and `default_features_enable_sqlite_only` gain the new manifest lines; those tests compare the whole table body and would fail if left on the F1 text.
+`layout.rs` is updated in that same change. The CI test still requires the F1 clauses and `run: cargo test`. It starts requiring `compose` and `PALACE_TEST_POSTGRES_URL`. It stops forbidding those two strings. It still forbids `services:`, `--features`, `--all-features`, `mix test`, and `elixir`. It also reads `compose.yaml` and requires `image: postgres:16` — it does not assert any literal host-port text, so the `${PALACE_PG_PORT:-5432}:5432` mapping satisfies it unchanged — reads `CONTRIBUTING.md` and requires the variable name and `cargo test`, and reads `.maestro/config.yml` and requires `test_command: cargo test`. `config.yml` is not edited. The dependency and feature tables in `workspace_matches_f1_floor` and `default_features_enable_sqlite_only` gain the new manifest lines; those tests compare the whole table body and would fail if left on the F1 text.
 
+Rejected: a fixed host port (`5432:5432`). Port 5432 is commonly already bound by another local Postgres instance (as it is on at least one contributor's machine), and `docker compose up` would fail outright rather than degrade gracefully. A variable host port with a default keeps a fresh checkout working with zero configuration while letting a contributor whose port is taken override it with one environment variable.
 Rejected: a GitHub Actions `services:` block. It would not run `compose.yaml`, so the CI criterion ("the workflow starts `compose.yaml`") would be unmet, and the layout test keeps `services:` forbidden for that reason.
 Rejected: delaying the layout-test edit to a follow-up. The F1 test fails the moment `ci.yml` contains `compose` or the variable. The edit lands in the same change as the workflow.
 Rejected: changing `.maestro/config.yml`. The PRD says that command stays `cargo test` until F8 adds `mix test`.
@@ -335,6 +336,7 @@ An unset `PALACE_TEST_POSTGRES_URL` is not a `PalaceError`. The test process pan
 - `SET LOCAL enable_seqscan = off` must not leak onto a pooled connection. The explain test uses a raw client and rolls the setting back. A session-level `SET` on a pooled connection would change later plans.
 - GitHub-hosted `ubuntu-latest` provides Docker Compose v2. The workflow does not install it. If a runner does not, the fix is a setup step that still does not add `services:` to `ci.yml`.
 - Collation C is byte order for UTF-8, matching Rust `str`. It is not linguistic order. Identifiers compare as bytes. That is the F5 requirement ("subject ordering must match Rust's"), not a display collation.
+- `PALACE_PG_PORT` and `PALACE_TEST_POSTGRES_URL` are two separate environment variables a contributor must keep in agreement by hand: Compose reads the first for the host-side port mapping, the test helper reads the second as a full URL. Setting one without the other leaves `cargo test` pointed at the wrong port (or at a stray `5432` if another Postgres is already listening there), surfacing as `store_unavailable` or a connection to the wrong database rather than a clear mismatch error. `CONTRIBUTING.md` shows both exports together for that reason. CI sets neither, which is why it is not exposed to this risk.
 
 ### Open questions
 
