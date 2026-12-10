@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,45 @@ pub(crate) fn decode_and_validate(
     for (index, entry) in entries.iter().enumerate() {
         if entry.seq != (index as u64) + 1 {
             return Err(PalaceError::ImportInvalid);
+        }
+    }
+
+    let mut inactive = HashSet::new();
+    for entry in &entries {
+        if !matches!(entry.op, Op::Invalidate | Op::Revert) {
+            continue;
+        }
+        let target_seq = entry.target_seq.ok_or(PalaceError::ImportInvalid)?;
+        if target_seq == 0 || target_seq >= entry.seq {
+            return Err(PalaceError::ImportInvalid);
+        }
+        let target_index =
+            usize::try_from(target_seq - 1).map_err(|_| PalaceError::ImportInvalid)?;
+        let target = entries
+            .get(target_index)
+            .ok_or(PalaceError::ImportInvalid)?;
+        if (entry.op == Op::Invalidate && target.op != Op::Assert)
+            || entry.observer != target.observer
+            || entry.subject != target.subject
+            || entry.key != target.key
+            || (entry.op == Op::Revert && entry.at != target.at)
+            || inactive.contains(&target_seq)
+        {
+            return Err(PalaceError::ImportInvalid);
+        }
+        if entry.op == Op::Revert {
+            let mut seq = target_seq;
+            loop {
+                if !inactive.insert(seq) {
+                    inactive.remove(&seq);
+                }
+                let index = usize::try_from(seq - 1).map_err(|_| PalaceError::ImportInvalid)?;
+                let affected = entries.get(index).ok_or(PalaceError::ImportInvalid)?;
+                if affected.op != Op::Revert {
+                    break;
+                }
+                seq = affected.target_seq.ok_or(PalaceError::ImportInvalid)?;
+            }
         }
     }
 
@@ -248,6 +287,114 @@ mod tests {
         ] {
             rejects(invalid);
         }
+    }
+
+    #[test]
+    fn decode_rejects_invalidate_of_missing_assert() {
+        rejects(vec![
+            entry(1, "assert", None),
+            entry(2, "invalidate", Some(99)),
+        ]);
+    }
+
+    #[test]
+    fn decode_rejects_invalidate_of_other_pair() {
+        let mut invalidation = entry(2, "invalidate", Some(1));
+        invalidation["subject"] = json!("lan");
+        rejects(vec![entry(1, "assert", None), invalidation]);
+    }
+
+    #[test]
+    fn decode_rejects_invalidate_with_wrong_key() {
+        let mut invalidation = entry(2, "invalidate", Some(1));
+        invalidation["key"] = json!("slot");
+        rejects(vec![entry(1, "assert", None), invalidation]);
+    }
+
+    #[test]
+    fn decode_rejects_invalidate_of_non_assert() {
+        let mut first_invalidation = entry(2, "invalidate", Some(1));
+        first_invalidation["at"] = json!([2]);
+        rejects(vec![
+            entry(1, "assert", None),
+            first_invalidation,
+            entry(3, "invalidate", Some(2)),
+        ]);
+    }
+
+    #[test]
+    fn decode_rejects_target_at_or_after_own_seq() {
+        rejects(vec![
+            entry(1, "assert", None),
+            entry(2, "invalidate", Some(2)),
+        ]);
+        rejects(vec![
+            entry(1, "assert", None),
+            entry(2, "revert", Some(3)),
+            entry(3, "assert", None),
+        ]);
+    }
+
+    #[test]
+    fn decode_rejects_revert_with_wrong_target_fields() {
+        let original = entry(1, "assert", None);
+        for (field, value) in [
+            ("observer", json!("perrin")),
+            ("subject", json!("lan")),
+            ("key", json!("slot")),
+            ("at", json!([2])),
+        ] {
+            let mut revert = entry(2, "revert", Some(1));
+            revert[field] = value;
+            rejects(vec![original.clone(), revert]);
+        }
+    }
+
+    #[test]
+    fn decode_rejects_invalidate_after_target_was_reverted() {
+        let mut invalidation = entry(3, "invalidate", Some(1));
+        invalidation["at"] = json!([2]);
+        rejects(vec![
+            entry(1, "assert", None),
+            entry(2, "revert", Some(1)),
+            invalidation,
+        ]);
+    }
+
+    #[test]
+    fn decode_rejects_revert_of_inactive_target() {
+        rejects(vec![
+            entry(1, "assert", None),
+            entry(2, "revert", Some(1)),
+            entry(3, "revert", Some(1)),
+        ]);
+    }
+
+    #[test]
+    fn decode_accepts_invalidate_of_later_reverted_assert() {
+        let mut invalidation = entry(2, "invalidate", Some(1));
+        invalidation["at"] = json!([2]);
+        let (entries, facts) = decode_and_validate(&document(vec![
+            entry(1, "assert", None),
+            invalidation,
+            entry(3, "revert", Some(1)),
+        ]))
+        .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(facts.is_empty());
+    }
+
+    #[test]
+    fn decode_accepts_revert_of_revert() {
+        let (entries, facts) = decode_and_validate(&document(vec![
+            entry(1, "assert", None),
+            entry(2, "revert", Some(1)),
+            entry(3, "revert", Some(2)),
+        ]))
+        .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].fact_id, 1);
     }
 
     #[test]
