@@ -37,9 +37,34 @@ pub(crate) struct PostgresBackend {
     pool: r2d2::Pool<r2d2_postgres::PostgresConnectionManager<postgres::NoTls>>,
 }
 
+/// Maps a `postgres` or `r2d2` error to a [`PalaceError`], without the connection string or
+/// any source text in the result.
+#[allow(dead_code)]
+pub(crate) fn map(_error: impl std::error::Error) -> PalaceError {
+    PalaceError::StoreUnavailable
+}
+
 /// Opens the Postgres store at `url` and returns a store handle.
-pub(crate) fn open(_url: &str) -> Result<Palace, PalaceError> {
-    unimplemented!("postgres open")
+pub(crate) fn open(url: &str) -> Result<Palace, PalaceError> {
+    use std::str::FromStr;
+
+    let mut config = postgres::Config::from_str(url).map_err(map)?;
+    if config.get_connect_timeout().is_none() {
+        config.connect_timeout(OPEN_CONNECT_TIMEOUT);
+    }
+
+    let mut client = config.connect(postgres::NoTls).map_err(map)?;
+    schema::open_or_migrate(&mut client)?;
+    drop(client);
+
+    let manager = r2d2_postgres::PostgresConnectionManager::new(config, postgres::NoTls);
+    let pool = r2d2::Pool::builder()
+        .max_size(8)
+        .min_idle(Some(0))
+        .build(manager)
+        .map_err(map)?;
+
+    Ok(Palace::from_backend(Box::new(PostgresBackend { pool })))
 }
 
 impl Backend for PostgresBackend {

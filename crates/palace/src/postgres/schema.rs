@@ -11,15 +11,128 @@ pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 2;
 #[allow(dead_code)]
 pub(crate) const MIGRATION_ADVISORY_KEY: i64 = 0x7061_6C61_6365_0001;
 
+/// Statements that create the version-1 tables and indexes.
+const MIGRATION_1: &str = r#"
+CREATE TABLE log (
+  world       TEXT    COLLATE "C" NOT NULL,
+  seq         BIGINT  NOT NULL,
+  op          TEXT    COLLATE "C" NOT NULL,
+  target_seq  BIGINT,
+  timeline    TEXT    COLLATE "C" NOT NULL DEFAULT 'main',
+  observer    TEXT    COLLATE "C",
+  subject     TEXT    COLLATE "C",
+  key         TEXT    COLLATE "C",
+  at          bytea,
+  payload     bytea,
+  recorded_at BIGINT  NOT NULL,
+  PRIMARY KEY (world, seq)
+);
+CREATE INDEX log_pair ON log (world, timeline, observer, subject, seq);
+
+CREATE TABLE facts (
+  world      TEXT    COLLATE "C" NOT NULL,
+  fact_id    BIGINT  NOT NULL,
+  timeline   TEXT    COLLATE "C" NOT NULL,
+  observer   TEXT    COLLATE "C" NOT NULL,
+  subject    TEXT    COLLATE "C" NOT NULL,
+  key        TEXT    COLLATE "C",
+  valid_from bytea   NOT NULL,
+  valid_to   bytea,
+  payload    bytea   NOT NULL,
+  PRIMARY KEY (world, fact_id)
+);
+CREATE INDEX facts_lookup ON facts (world, timeline, observer, subject, valid_from);
+
+CREATE TABLE worlds (
+  world    TEXT COLLATE "C" PRIMARY KEY,
+  head_seq BIGINT NOT NULL
+);
+
+CREATE TABLE meta (
+  schema_version BIGINT NOT NULL
+);
+
+INSERT INTO meta (schema_version) VALUES (1);
+"#;
+
+/// Statements that add the version-2 unique partial index on keyed slot starts.
+const MIGRATION_2: &str = r#"
+CREATE UNIQUE INDEX facts_slot_start
+  ON facts (world, timeline, observer, subject, key, valid_from)
+  WHERE key IS NOT NULL;
+UPDATE meta SET schema_version = 2;
+"#;
+
+/// Forward-only migration batches, applied in order.
+const MIGRATIONS: &[PostgresMigration] = &[
+    PostgresMigration {
+        version: 1,
+        statements: MIGRATION_1,
+    },
+    PostgresMigration {
+        version: 2,
+        statements: MIGRATION_2,
+    },
+];
+
 /// Returns the ordered migration batches. See [`PostgresMigration`].
 pub(crate) fn migrations() -> &'static [PostgresMigration] {
-    unimplemented!("postgres_migrations")
+    MIGRATIONS
 }
 
 /// Creates the schema on a fresh database, or checks `meta.schema_version` on an existing one.
-#[allow(dead_code)]
-pub(crate) fn open_or_migrate(_client: &mut postgres::Client) -> Result<(), PalaceError> {
-    unimplemented!("open_or_migrate")
+///
+/// Takes advisory lock [`MIGRATION_ADVISORY_KEY`] for the whole transaction, released on
+/// commit or rollback. A missing `meta` table runs every batch in order. An equal version
+/// commits with no further statements. A greater version rolls back with no `CREATE`,
+/// `INSERT`, or `UPDATE` issued and returns [`PalaceError::SchemaTooNew`]. A lower version
+/// runs each batch newer than the stored one, in order.
+pub(crate) fn open_or_migrate(client: &mut postgres::Client) -> Result<(), PalaceError> {
+    let mut tx = client
+        .transaction()
+        .map_err(|_| PalaceError::StoreUnavailable)?;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock($1)",
+        &[&MIGRATION_ADVISORY_KEY],
+    )
+    .map_err(|_| PalaceError::StoreUnavailable)?;
+
+    let meta_exists: bool = tx
+        .query_one("SELECT to_regclass('meta') IS NOT NULL", &[])
+        .map_err(|_| PalaceError::StoreUnavailable)?
+        .get(0);
+
+    if !meta_exists {
+        for migration in MIGRATIONS {
+            tx.batch_execute(migration.statements)
+                .map_err(|_| PalaceError::StoreUnavailable)?;
+        }
+        tx.commit().map_err(|_| PalaceError::StoreUnavailable)?;
+        return Ok(());
+    }
+
+    let stored: i64 = tx
+        .query_one("SELECT schema_version FROM meta", &[])
+        .map_err(|_| PalaceError::StoreUnavailable)?
+        .get(0);
+
+    if stored == CURRENT_SCHEMA_VERSION {
+        tx.commit().map_err(|_| PalaceError::StoreUnavailable)?;
+        return Ok(());
+    }
+    if stored > CURRENT_SCHEMA_VERSION {
+        tx.rollback().map_err(|_| PalaceError::StoreUnavailable)?;
+        return Err(PalaceError::SchemaTooNew);
+    }
+
+    for migration in MIGRATIONS {
+        if migration.version > stored {
+            tx.batch_execute(migration.statements)
+                .map_err(|_| PalaceError::StoreUnavailable)?;
+        }
+    }
+    tx.commit().map_err(|_| PalaceError::StoreUnavailable)?;
+    Ok(())
 }
 
 #[cfg(test)]
