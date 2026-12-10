@@ -1,5 +1,5 @@
 # QA Plan: Export and import
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Export and import (#11)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@a166696
 
