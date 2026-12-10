@@ -1,5 +1,5 @@
 # Export and import
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Export and import (#11)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@a166696
 **User-visible:** no — library API only; the PRD says F7 changes no user interface. There is no UX document, no sign-off sheet, and no seed data, throwaway accounts, feature flags, or product reset step. Every scenario is an automated library test; QA runs `cargo test` as F6 already requires (Postgres cases need `PALACE_TEST_POSTGRES_URL` pointed at `compose.yaml`, as today).
