@@ -1,21 +1,23 @@
+use std::collections::HashMap;
+
+use crate::chain::{earlier_for, previous_id};
 use crate::clock::recorded_at_millis;
 use crate::error::PalaceError;
 use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
-    AssertRequest, AssertResult, FactRow, HistoryEntry, HistoryRequest, HistoryResult,
-    InvalidateRequest, InvalidateResult, Op, RecallAllRequest, RecallAllResult, RecallRequest,
-    RecallResult, RevertRequest, RevertResult,
+    AssertRequest, AssertResult, Fact, FactRow, HistoryEntry, HistoryRequest, HistoryResult,
+    InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
+    RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
 use crate::palace::{Backend, Palace, require_non_empty};
 use crate::position::Position;
-use crate::replay::{LogEntry, ReplayError, inactive_seqs, replay_pair};
+use crate::replay::{LogEntry, ReplayError, ReplayedFact, held_at, inactive_seqs, replay_pair};
 use crate::slot::{KeyedAssertPlan, SlotFact, plan_keyed_assert};
 
 /// Schema creation and version checks.
 pub(crate) mod schema;
 
 /// Current-state query executed by `recall` for one subject.
-#[allow(dead_code)]
 pub(crate) const RECALL_QUERY: &str = "SELECT f.fact_id, f.key, f.timeline, f.payload, f.valid_from, f.valid_to, \
      CASE WHEN f.key IS NULL THEN NULL ELSE ( \
        SELECT p.fact_id FROM facts AS p \
@@ -30,6 +32,47 @@ pub(crate) const RECALL_QUERY: &str = "SELECT f.fact_id, f.key, f.timeline, f.pa
      ) END \
      FROM facts AS f WHERE f.world = $1 AND f.timeline = 'main' AND f.observer = $2 AND f.subject = $3 \
      AND f.valid_from <= $4 AND (f.valid_to IS NULL OR f.valid_to > $4) ORDER BY f.valid_from, f.fact_id";
+
+/// Current-state query executed by `recall_all` for every subject an observer holds.
+const RECALL_ALL_QUERY: &str = "SELECT f.fact_id, f.subject, f.key, f.timeline, f.payload, f.valid_from, f.valid_to, \
+     CASE WHEN f.key IS NULL THEN NULL ELSE ( \
+       SELECT p.fact_id FROM facts AS p \
+       WHERE p.world = f.world \
+         AND p.timeline = f.timeline \
+         AND p.observer = f.observer \
+         AND p.subject = f.subject \
+         AND p.key = f.key \
+         AND p.valid_from < f.valid_from \
+       ORDER BY p.valid_from DESC \
+       LIMIT 1 \
+     ) END \
+     FROM facts AS f WHERE f.world = $1 AND f.timeline = 'main' AND f.observer = $2 \
+     AND f.valid_from <= $3 AND (f.valid_to IS NULL OR f.valid_to > $3) \
+     ORDER BY f.subject, f.valid_from, f.fact_id";
+
+const EARLIER_QUERY: &str = "SELECT fact_id, key, payload, valid_from, valid_to \
+     FROM facts \
+     WHERE world = $1 \
+       AND timeline = 'main' \
+       AND observer = $2 \
+       AND subject = $3 \
+       AND key IS NOT NULL \
+       AND valid_from < $4";
+
+const LOAD_PAIR_LOG: &str = "SELECT seq, op, target_seq, key, at, payload \
+     FROM log \
+     WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3 AND seq <= $4 \
+     ORDER BY seq";
+
+const LOAD_OBSERVER_LOG: &str = "SELECT subject, seq, op, target_seq, key, at, payload \
+     FROM log \
+     WHERE world = $1 AND timeline = 'main' AND observer = $2 AND seq <= $3 \
+     ORDER BY subject, seq";
+
+const WORLDS_ROWS_QUERY: &str = "SELECT COUNT(*) FROM worlds WHERE world = $1";
+
+const OVERWRITE_FACT_PAYLOAD: &str =
+    "UPDATE facts SET payload = $1 WHERE world = $2 AND fact_id = $3 AND timeline = 'main'";
 
 /// Per-address socket cap applied when `open_postgres`'s URL sets no `connect_timeout`.
 #[allow(dead_code)]
@@ -96,12 +139,17 @@ impl Backend for PostgresBackend {
         self.write(&request.world, |tx, seq| insert_revert(tx, request, seq))
     }
 
-    fn recall(&self, _request: &RecallRequest) -> Result<RecallResult, PalaceError> {
-        unimplemented!("postgres recall")
+    fn recall(&self, request: &RecallRequest) -> Result<RecallResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        self.read(|tx| recall_in(tx, request))
     }
 
-    fn recall_all(&self, _request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError> {
-        unimplemented!("postgres recall_all")
+    fn recall_all(&self, request: &RecallAllRequest) -> Result<RecallAllResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        self.read(|tx| recall_all_in(tx, request))
     }
 
     fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
@@ -146,8 +194,13 @@ impl Backend for PostgresBackend {
         })
     }
 
-    fn worlds_rows(&self, _world: &str) -> Result<i64, PalaceError> {
-        unimplemented!("postgres worlds_rows")
+    fn worlds_rows(&self, world: &str) -> Result<i64, PalaceError> {
+        let mut conn = self.pool.get().map_err(map)?;
+        let count: i64 = conn
+            .query_one(WORLDS_ROWS_QUERY, &[&world])
+            .map_err(map)?
+            .get(0);
+        Ok(count)
     }
 
     fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError> {
@@ -181,11 +234,20 @@ impl Backend for PostgresBackend {
 
     fn overwrite_fact_payload(
         &self,
-        _world: &str,
-        _fact_id: u64,
-        _payload: &[u8],
+        world: &str,
+        fact_id: u64,
+        payload: &[u8],
     ) -> Result<(), PalaceError> {
-        unimplemented!("postgres overwrite_fact_payload")
+        let fact_id = i64::try_from(fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+        self.locked_write(world, |tx| {
+            let changed = tx
+                .execute(OVERWRITE_FACT_PAYLOAD, &[&payload, &world, &fact_id])
+                .map_err(map)?;
+            if changed != 1 {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -207,6 +269,29 @@ fn parse_op(op: &str) -> Result<Op, PalaceError> {
 }
 
 impl PostgresBackend {
+    fn read<T>(
+        &self,
+        body: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T, PalaceError>,
+    ) -> Result<T, PalaceError> {
+        let mut conn = self.pool.get().map_err(map)?;
+        let mut tx = conn
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .map_err(map)?;
+        let result = body(&mut tx);
+        match result {
+            Ok(value) => {
+                tx.commit().map_err(map)?;
+                Ok(value)
+            }
+            Err(error) => {
+                tx.rollback().map_err(map)?;
+                Err(error)
+            }
+        }
+    }
+
     fn write<T>(
         &self,
         world: &str,
@@ -241,6 +326,26 @@ impl PostgresBackend {
         {
             return Err(PalaceError::StoreUnavailable);
         }
+        tx.commit().map_err(map)?;
+        Ok(result)
+    }
+
+    /// Runs `body` inside one transaction holding the existing world row's lock,
+    /// without creating the world or advancing `head_seq`. A probe that mutates
+    /// `facts` outside the write path still serializes with concurrent writers.
+    fn locked_write<T>(
+        &self,
+        world: &str,
+        body: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T, PalaceError>,
+    ) -> Result<T, PalaceError> {
+        let mut conn = self.pool.get().map_err(map)?;
+        let mut tx = conn.transaction().map_err(map)?;
+        tx.query_one(
+            "SELECT head_seq FROM worlds WHERE world = $1 FOR UPDATE",
+            &[&world],
+        )
+        .map_err(map)?;
+        let result = body(&mut tx)?;
         tx.commit().map_err(map)?;
         Ok(result)
     }
@@ -473,6 +578,379 @@ fn insert_revert(
         .map_err(map)?;
     }
     Ok(RevertResult { seq: new_seq_u64 })
+}
+
+fn head_seq(tx: &mut postgres::Transaction<'_>, world: &str) -> Result<i64, PalaceError> {
+    let head = tx
+        .query_opt("SELECT head_seq FROM worlds WHERE world = $1", &[&world])
+        .map_err(map)?
+        .map(|row| row.get::<_, i64>(0));
+    match head {
+        None => Ok(0),
+        Some(head) if head >= 0 => Ok(head),
+        Some(_) => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+// `n` is compared as `u64`, so a value above `i64::MAX` and above the head is
+// `SeqOutOfRange`. `Some(0)` skips the facts and log queries. `Some(n)` below
+// the head returns that `n` so the caller replays; `None` and `n == head`
+// return the head and read `facts`.
+fn resolve_as_of(requested: Option<u64>, head: u64) -> Result<u64, PalaceError> {
+    match requested {
+        Some(n) if n > head => Err(PalaceError::SeqOutOfRange),
+        Some(0) => Ok(0),
+        Some(n) => Ok(n),
+        None => Ok(head),
+    }
+}
+
+struct StoredFact {
+    fact_id: i64,
+    key: Option<String>,
+    timeline: String,
+    payload: Vec<u8>,
+    valid_from: Vec<u8>,
+    valid_to: Option<Vec<u8>>,
+    previous: Option<i64>,
+}
+
+fn memory_from_fact(subject: &str, row: StoredFact) -> Result<Memory, PalaceError> {
+    Ok(Memory {
+        id: positive(row.fact_id)?,
+        subject: subject.to_string(),
+        key: row.key,
+        timeline: row.timeline,
+        payload: row.payload,
+        valid_from: stored_position(&row.valid_from)?,
+        valid_to: row.valid_to.as_deref().map(stored_position).transpose()?,
+        previous: row.previous.map(positive).transpose()?,
+        earlier: None,
+    })
+}
+
+fn load_pair_log(
+    tx: &mut postgres::Transaction<'_>,
+    world: &str,
+    observer: &str,
+    subject: &str,
+    head: i64,
+) -> Result<Vec<LogEntry>, PalaceError> {
+    let rows = tx
+        .query(LOAD_PAIR_LOG, &[&world, &observer, &subject, &head])
+        .map_err(map)?;
+    rows.into_iter()
+        .map(|row| {
+            let key: Option<String> = row.get(3);
+            if key.as_deref().is_some_and(str::is_empty) {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            let op: String = row.get(1);
+            Ok(LogEntry {
+                seq: positive(row.get(0))?,
+                op: parse_op(&op)?,
+                target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
+                key,
+                at: stored_position(&row.get::<_, Vec<u8>>(4))?,
+                payload: row.get(5),
+            })
+        })
+        .collect()
+}
+
+fn load_observer_log(
+    tx: &mut postgres::Transaction<'_>,
+    world: &str,
+    observer: &str,
+    seq: i64,
+) -> Result<Vec<(String, LogEntry)>, PalaceError> {
+    let rows = tx
+        .query(LOAD_OBSERVER_LOG, &[&world, &observer, &seq])
+        .map_err(map)?;
+    rows.into_iter()
+        .map(|row| {
+            let subject: Option<String> = row.get(0);
+            let Some(subject) = subject.filter(|value| !value.is_empty()) else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            let at: Option<Vec<u8>> = row.get(5);
+            let Some(at) = at else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            let payload: Option<Vec<u8>> = row.get(6);
+            let Some(payload) = payload else {
+                return Err(PalaceError::StoreUnavailable);
+            };
+            let key: Option<String> = row.get(4);
+            if key.as_deref().is_some_and(str::is_empty) {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            let op: String = row.get(2);
+            Ok((
+                subject,
+                LogEntry {
+                    seq: positive(row.get(1))?,
+                    op: parse_op(&op)?,
+                    target_seq: row.get::<_, Option<i64>>(3).map(positive).transpose()?,
+                    key,
+                    at: stored_position(&at)?,
+                    payload,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn replay_for_read(entries: &[LogEntry]) -> Result<Vec<ReplayedFact>, PalaceError> {
+    match replay_pair(entries) {
+        Ok(facts) => Ok(facts),
+        Err(ReplayError::Conflict | ReplayError::Unavailable) => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+fn previous_and_earlier(
+    fact: &ReplayedFact,
+    slots: &HashMap<String, Vec<Fact>>,
+    at: &Position,
+    with_previous: bool,
+) -> (Option<u64>, Option<Vec<Fact>>) {
+    let Some(key) = fact.key.as_deref() else {
+        let earlier = if with_previous {
+            Some(Vec::new())
+        } else {
+            None
+        };
+        return (None, earlier);
+    };
+    let slot = slots.get(key).map(Vec::as_slice).unwrap_or(&[]);
+    let previous = previous_id(slot, &fact.valid_from);
+    let earlier = if with_previous {
+        Some(earlier_for(slot, &fact.valid_from, at))
+    } else {
+        None
+    };
+    (previous, earlier)
+}
+
+fn memories_from_replay(
+    subject: &str,
+    facts: &[ReplayedFact],
+    at: &Position,
+    with_previous: bool,
+) -> Vec<Memory> {
+    let mut slots: HashMap<String, Vec<Fact>> = HashMap::new();
+    for fact in facts {
+        if let Some(key) = &fact.key {
+            slots.entry(key.clone()).or_default().push(Fact {
+                id: fact.id,
+                key: Some(key.clone()),
+                payload: fact.payload.clone(),
+                valid_from: fact.valid_from.clone(),
+                valid_to: fact.valid_to.clone(),
+            });
+        }
+    }
+    let mut memories: Vec<Memory> = facts
+        .iter()
+        .filter(|fact| held_at(&fact.valid_from, &fact.valid_to, at))
+        .map(|fact| {
+            let (previous, earlier) = previous_and_earlier(fact, &slots, at, with_previous);
+            Memory {
+                id: fact.id,
+                subject: subject.to_string(),
+                key: fact.key.clone(),
+                timeline: "main".to_string(),
+                payload: fact.payload.clone(),
+                valid_from: fact.valid_from.clone(),
+                valid_to: fact.valid_to.clone(),
+                previous,
+                earlier,
+            }
+        })
+        .collect();
+    memories.sort_by(|left, right| {
+        left.valid_from
+            .cmp(&right.valid_from)
+            .then(left.id.cmp(&right.id))
+    });
+    memories
+}
+
+fn recall_replayed(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RecallRequest,
+    n: u64,
+) -> Result<Vec<Memory>, PalaceError> {
+    let seq = i64::try_from(n).map_err(|_| PalaceError::StoreUnavailable)?;
+    let entries = load_pair_log(tx, &request.world, &request.observer, &request.subject, seq)?;
+    let facts = replay_for_read(&entries)?;
+    Ok(memories_from_replay(
+        &request.subject,
+        &facts,
+        &request.at,
+        request.with_previous,
+    ))
+}
+
+fn recall_all_replayed(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RecallAllRequest,
+    n: u64,
+) -> Result<Vec<Memory>, PalaceError> {
+    let seq = i64::try_from(n).map_err(|_| PalaceError::StoreUnavailable)?;
+    let rows = load_observer_log(tx, &request.world, &request.observer, seq)?;
+    let mut groups: HashMap<String, Vec<LogEntry>> = HashMap::new();
+    for (subject, entry) in rows {
+        groups.entry(subject).or_default().push(entry);
+    }
+    let mut memories = Vec::new();
+    for (subject, entries) in groups {
+        let facts = replay_for_read(&entries)?;
+        memories.extend(memories_from_replay(&subject, &facts, &request.at, false));
+    }
+    memories.sort_by(|left, right| {
+        left.subject
+            .cmp(&right.subject)
+            .then(left.valid_from.cmp(&right.valid_from))
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(memories)
+}
+
+fn attach_earlier(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RecallRequest,
+    memories: &mut [Memory],
+) -> Result<(), PalaceError> {
+    let at = request.at.to_bytes();
+    let rows = tx
+        .query(
+            EARLIER_QUERY,
+            &[&request.world, &request.observer, &request.subject, &at],
+        )
+        .map_err(map)?;
+    let mut groups: HashMap<String, Vec<Fact>> = HashMap::new();
+    for row in rows {
+        let fact_id: i64 = row.get(0);
+        let key: String = row.get(1);
+        let payload: Vec<u8> = row.get(2);
+        let valid_from: Vec<u8> = row.get(3);
+        let valid_to: Option<Vec<u8>> = row.get(4);
+        let fact = Fact {
+            id: positive(fact_id)?,
+            key: Some(key.clone()),
+            payload,
+            valid_from: stored_position(&valid_from)?,
+            valid_to: valid_to.as_deref().map(stored_position).transpose()?,
+        };
+        groups.entry(key).or_default().push(fact);
+    }
+    for memory in memories {
+        let earlier = match memory.key.as_deref() {
+            None => Vec::new(),
+            Some(key) => earlier_for(
+                groups.get(key).map(Vec::as_slice).unwrap_or(&[]),
+                &memory.valid_from,
+                &request.at,
+            ),
+        };
+        memory.earlier = Some(earlier);
+    }
+    Ok(())
+}
+
+fn recall_in(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RecallRequest,
+) -> Result<RecallResult, PalaceError> {
+    let head = positive(head_seq(tx, &request.world)?)?;
+    let as_of = resolve_as_of(request.as_of_seq, head)?;
+    let memories = if as_of == 0 {
+        Vec::new()
+    } else if request.as_of_seq.is_some_and(|n| n < head) {
+        recall_replayed(tx, request, as_of)?
+    } else {
+        let at = request.at.to_bytes();
+        let rows = tx
+            .query(
+                RECALL_QUERY,
+                &[&request.world, &request.observer, &request.subject, &at],
+            )
+            .map_err(map)?;
+        let mut memories = rows
+            .into_iter()
+            .map(|row| {
+                memory_from_fact(
+                    &request.subject,
+                    StoredFact {
+                        fact_id: row.get(0),
+                        key: row.get(1),
+                        timeline: row.get(2),
+                        payload: row.get(3),
+                        valid_from: row.get(4),
+                        valid_to: row.get(5),
+                        previous: row.get(6),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if request.with_previous {
+            attach_earlier(tx, request, &mut memories)?;
+        }
+        memories
+    };
+    Ok(RecallResult {
+        world: request.world.clone(),
+        observer: request.observer.clone(),
+        subject: request.subject.clone(),
+        timeline: "main".to_string(),
+        at: request.at.clone(),
+        as_of_seq: as_of,
+        memories,
+    })
+}
+
+fn recall_all_in(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RecallAllRequest,
+) -> Result<RecallAllResult, PalaceError> {
+    let head = positive(head_seq(tx, &request.world)?)?;
+    let as_of = resolve_as_of(request.as_of_seq, head)?;
+    let memories = if as_of == 0 {
+        Vec::new()
+    } else if request.as_of_seq.is_some_and(|n| n < head) {
+        recall_all_replayed(tx, request, as_of)?
+    } else {
+        let at = request.at.to_bytes();
+        let rows = tx
+            .query(RECALL_ALL_QUERY, &[&request.world, &request.observer, &at])
+            .map_err(map)?;
+        rows.into_iter()
+            .map(|row| {
+                let subject: String = row.get(1);
+                memory_from_fact(
+                    &subject,
+                    StoredFact {
+                        fact_id: row.get(0),
+                        key: row.get(2),
+                        timeline: row.get(3),
+                        payload: row.get(4),
+                        valid_from: row.get(5),
+                        valid_to: row.get(6),
+                        previous: row.get(7),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(RecallAllResult {
+        world: request.world.clone(),
+        observer: request.observer.clone(),
+        timeline: "main".to_string(),
+        at: request.at.clone(),
+        as_of_seq: as_of,
+        memories,
+    })
 }
 
 #[cfg(test)]
