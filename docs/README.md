@@ -16,6 +16,8 @@ F5 adds `Palace::revert`, which appends a revert entry and rebuilds the affected
 
 F6 adds `Palace::open_postgres`, a Postgres store behind the `postgres` crate feature, which stays off by default; `default` remains `["sqlite"]`. `Palace::postgres_migrations()` exposes ordered migration batches for host-run migrations. Apply them in version order in a transaction while holding advisory lock `8097872770524053505`, the lock `open_postgres` takes. `cargo test` runs the Postgres suite too, against the database `compose.yaml` starts (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
+F8 adds an Elixir binding in `bindings/elixir`, a Rustler NIF built from source against this workspace. The root [README](../README.md) has a runnable Elixir example; see [`CONTRIBUTING.md`](../CONTRIBUTING.md) for the Elixir test suite and its Postgres setup.
+
 ## Build and test
 
 Install Rust 1.91 or newer, then run from the repository root:
