@@ -1,5 +1,5 @@
 # Postgres backend
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Postgres backend (#10)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@2d15c2d4dd989ccb0eef409b7e90240fd1d7ba64
 **User-visible:** no — library API and contributor tooling only; the PRD says F6 changes no user interface
