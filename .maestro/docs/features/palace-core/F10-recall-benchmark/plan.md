@@ -1,5 +1,5 @@
 # Plan: Recall benchmark
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Recall benchmark (#14)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@a166696
 
