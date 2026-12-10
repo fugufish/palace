@@ -80,9 +80,21 @@ fn ci_workflow_runs_cargo_test_on_rust_1_91() {
     for required in ["compose", "PALACE_TEST_POSTGRES_URL"] {
         assert!(workflow.contains(required), "missing {required}");
     }
-    for forbidden in ["services:", "mix test", "elixir", "--features", "--all-features"] {
+    for forbidden in ["services:", "--features", "--all-features"] {
         assert!(!workflow.contains(forbidden), "forbidden {forbidden}");
     }
+    for required in [
+        "erlef/setup-beam",
+        "elixir-version: \"1.18\"",
+        "otp-version: \"27\"",
+        "mix test",
+    ] {
+        assert!(workflow.contains(required), "missing {required}");
+    }
+    let rust = workflow.find("run: cargo test").unwrap();
+    let beam = workflow.find("erlef/setup-beam").unwrap();
+    let elixir = workflow.find("mix test").unwrap();
+    assert!(rust < beam && beam < elixir);
 
     let compose = fs::read_to_string(root.join("compose.yaml")).expect("compose.yaml must exist");
     assert!(compose.contains("image: postgres:16"));
@@ -106,9 +118,54 @@ fn contributing_explains_postgres_tests() {
 }
 
 #[test]
-fn maestro_test_command_is_cargo_test() {
+fn maestro_test_command_runs_rust_then_elixir() {
     let (_, root) = paths();
     let config =
         fs::read_to_string(root.join(".maestro/config.yml")).expect(".maestro/config.yml must exist");
-    assert!(config.contains("test_command: cargo test"));
+    let command = config.lines().find(|line| line.contains("test_command:")).unwrap();
+    let rust = command.find("cargo test").unwrap();
+    let elixir = command.find("mix test").unwrap();
+    assert!(rust < elixir);
+    assert!(command.contains("cd bindings/elixir"));
+    assert!(command.contains("&&"));
+}
+
+#[test]
+fn elixir_binding_builds_from_source() {
+    let (_, root) = paths();
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let mix = fs::read_to_string(root.join("bindings/elixir/mix.exs")).unwrap();
+    let nif = fs::read_to_string(root.join("bindings/elixir/native/palace_nif/Cargo.toml")).unwrap();
+    let native = fs::read_to_string(root.join("bindings/elixir/lib/palace/native.ex")).unwrap();
+    assert!(workspace.contains("bindings/elixir/native/palace_nif"));
+    assert!(nif.contains("cdylib"));
+    assert!(nif.contains("rustler = \"0.38\""));
+    assert!(mix.contains("{:rustler, \"~> 0.38\", runtime: false}"));
+    assert!(mix.contains("elixir: \"~> 1.18\""));
+    assert!(!mix.contains("rustler_precompiled"));
+    assert!(!mix.contains("compilers: [:rustler]"));
+    assert!(!mix.contains("rustler_crates:"));
+    for clause in [
+        "use Rustler",
+        "otp_app: :palace",
+        "crate: :palace_nif",
+        "path: \"native/palace_nif\"",
+        "features: (if Mix.env() == :test, do: [\"test_support\"], else: [])",
+    ] {
+        assert!(native.contains(clause), "missing {clause}");
+    }
+    let binding = root.join("bindings/elixir");
+    assert!(fs::read_dir(binding).unwrap().all(|entry| {
+        !entry.unwrap().file_name().to_string_lossy().starts_with("checksum-")
+    }));
+}
+
+#[test]
+fn readme_demonstrates_elixir_binding() {
+    let (_, root) = paths();
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    let example = readme.split("```elixir").nth(1).expect("Elixir example");
+    for call in ["Palace.open_sqlite", "Palace.assert", "Palace.recall"] {
+        assert!(example.contains(call), "missing {call}");
+    }
 }
