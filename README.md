@@ -135,6 +135,20 @@ let store = Palace::open_postgres("postgres://...").expect("open postgres store"
 
 Hosts that run migrations themselves can apply the batches from `Palace::postgres_migrations()` in version order, ideally in a transaction under advisory lock `8097872770524053505`. See [docs/README.md](docs/README.md) for details.
 
+## Benchmark
+
+Start the local Postgres service and run the release example from the repository root:
+
+```sh
+docker compose up -d --wait
+export PALACE_TEST_POSTGRES_URL="postgres://palace:palace@127.0.0.1:${PALACE_PG_PORT:-5432}/palace"
+cargo run --release --example recall_bench --features postgres
+```
+
+If port 5432 is occupied, set `PALACE_PG_PORT` to a free port before starting Compose and use that port in `PALACE_TEST_POSTGRES_URL`. The URL is required; an unset or empty value exits non-zero and names `PALACE_TEST_POSTGRES_URL`.
+
+The example seeds 10,000 keyed facts in each store, then reports one warmed current-state recall for SQLite followed by Postgres. Each line has the format `<backend> facts=10000 elapsed=<duration>`. Durations have no pass/fail target, and the benchmark is not a CI check.
+
 Contributors can find test suite instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
