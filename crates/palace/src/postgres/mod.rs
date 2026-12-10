@@ -1,10 +1,15 @@
+use crate::clock::recorded_at_millis;
 use crate::error::PalaceError;
+use crate::invalidate::{HeldRange, plan_invalidate};
 use crate::model::{
-    AssertRequest, AssertResult, FactRow, HistoryRequest, HistoryResult, InvalidateRequest,
-    InvalidateResult, RecallAllRequest, RecallAllResult, RecallRequest, RecallResult,
-    RevertRequest, RevertResult,
+    AssertRequest, AssertResult, FactRow, HistoryEntry, HistoryRequest, HistoryResult,
+    InvalidateRequest, InvalidateResult, Op, RecallAllRequest, RecallAllResult, RecallRequest,
+    RecallResult, RevertRequest, RevertResult,
 };
-use crate::palace::{Backend, Palace};
+use crate::palace::{Backend, Palace, require_non_empty};
+use crate::position::Position;
+use crate::replay::{LogEntry, ReplayError, inactive_seqs, replay_pair};
+use crate::slot::{KeyedAssertPlan, SlotFact, plan_keyed_assert};
 
 /// Schema creation and version checks.
 pub(crate) mod schema;
@@ -68,16 +73,27 @@ pub(crate) fn open(url: &str) -> Result<Palace, PalaceError> {
 }
 
 impl Backend for PostgresBackend {
-    fn assert(&self, _request: &AssertRequest) -> Result<AssertResult, PalaceError> {
-        unimplemented!("postgres assert")
+    fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        request
+            .key
+            .as_deref()
+            .map_or(Ok(()), |key| require_non_empty("key", key))?;
+        self.write(&request.world, |tx, seq| insert_assert(tx, request, seq))
     }
 
-    fn invalidate(&self, _request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
-        unimplemented!("postgres invalidate")
+    fn invalidate(&self, request: &InvalidateRequest) -> Result<InvalidateResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        self.write(&request.world, |tx, seq| {
+            insert_invalidate(tx, request, seq)
+        })
     }
 
-    fn revert(&self, _request: &RevertRequest) -> Result<RevertResult, PalaceError> {
-        unimplemented!("postgres revert")
+    fn revert(&self, request: &RevertRequest) -> Result<RevertResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        self.write(&request.world, |tx, seq| insert_revert(tx, request, seq))
     }
 
     fn recall(&self, _request: &RecallRequest) -> Result<RecallResult, PalaceError> {
@@ -88,16 +104,79 @@ impl Backend for PostgresBackend {
         unimplemented!("postgres recall_all")
     }
 
-    fn history(&self, _request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
-        unimplemented!("postgres history")
+    fn history(&self, request: &HistoryRequest) -> Result<HistoryResult, PalaceError> {
+        require_non_empty("world", &request.world)?;
+        require_non_empty("observer", &request.observer)?;
+        require_non_empty("subject", &request.subject)?;
+        let mut conn = self.pool.get().map_err(map)?;
+        let head = conn
+            .query_opt(
+                "SELECT head_seq FROM worlds WHERE world = $1",
+                &[&request.world],
+            )
+            .map_err(map)?
+            .map_or(0, |row| row.get::<_, i64>(0));
+        let rows = conn.query("SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
+            FROM log WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3 ORDER BY seq",
+            &[&request.world, &request.observer, &request.subject]).map_err(map)?;
+        let entries = rows
+            .into_iter()
+            .map(|row| {
+                let op: String = row.get(1);
+                Ok(HistoryEntry {
+                    seq: positive(row.get(0))?,
+                    op: parse_op(&op)?,
+                    target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
+                    timeline: row.get(3),
+                    observer: row.get(4),
+                    subject: row.get(5),
+                    key: row.get(6),
+                    at: stored_position(&row.get::<_, Vec<u8>>(7))?,
+                    payload: row.get(8),
+                    recorded_at: positive(row.get(9))?,
+                })
+            })
+            .collect::<Result<Vec<_>, PalaceError>>()?;
+        Ok(HistoryResult {
+            world: request.world.clone(),
+            observer: request.observer.clone(),
+            subject: request.subject.clone(),
+            as_of_seq: positive(head)?,
+            entries,
+        })
     }
 
     fn worlds_rows(&self, _world: &str) -> Result<i64, PalaceError> {
         unimplemented!("postgres worlds_rows")
     }
 
-    fn fact_rows(&self, _world: &str) -> Result<Vec<FactRow>, PalaceError> {
-        unimplemented!("postgres fact_rows")
+    fn fact_rows(&self, world: &str) -> Result<Vec<FactRow>, PalaceError> {
+        let mut conn = self.pool.get().map_err(map)?;
+        let rows = conn
+            .query(
+                "SELECT fact_id, observer, subject, key, timeline, payload, valid_from, valid_to \
+            FROM facts WHERE world = $1 AND timeline = 'main' ORDER BY fact_id",
+                &[&world],
+            )
+            .map_err(map)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(FactRow {
+                    fact_id: positive(row.get(0))?,
+                    observer: row.get(1),
+                    subject: row.get(2),
+                    key: row.get(3),
+                    timeline: row.get(4),
+                    payload: row.get(5),
+                    valid_from: stored_position(&row.get::<_, Vec<u8>>(6))?,
+                    valid_to: row
+                        .get::<_, Option<Vec<u8>>>(7)
+                        .as_deref()
+                        .map(stored_position)
+                        .transpose()?,
+                })
+            })
+            .collect()
     }
 
     fn overwrite_fact_payload(
@@ -108,6 +187,292 @@ impl Backend for PostgresBackend {
     ) -> Result<(), PalaceError> {
         unimplemented!("postgres overwrite_fact_payload")
     }
+}
+
+fn positive(value: i64) -> Result<u64, PalaceError> {
+    u64::try_from(value).map_err(|_| PalaceError::StoreUnavailable)
+}
+
+fn stored_position(bytes: &[u8]) -> Result<Position, PalaceError> {
+    Position::from_bytes(bytes).map_err(|_| PalaceError::StoreUnavailable)
+}
+
+fn parse_op(op: &str) -> Result<Op, PalaceError> {
+    match op {
+        "assert" => Ok(Op::Assert),
+        "invalidate" => Ok(Op::Invalidate),
+        "revert" => Ok(Op::Revert),
+        _ => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+impl PostgresBackend {
+    fn write<T>(
+        &self,
+        world: &str,
+        body: impl FnOnce(&mut postgres::Transaction<'_>, i64) -> Result<T, PalaceError>,
+    ) -> Result<T, PalaceError> {
+        let mut conn = self.pool.get().map_err(map)?;
+        let mut tx = conn.transaction().map_err(map)?;
+        tx.execute(
+            "INSERT INTO worlds (world, head_seq) VALUES ($1, 0) ON CONFLICT (world) DO NOTHING",
+            &[&world],
+        )
+        .map_err(map)?;
+        let head: i64 = tx
+            .query_one(
+                "SELECT head_seq FROM worlds WHERE world = $1 FOR UPDATE",
+                &[&world],
+            )
+            .map_err(map)?
+            .get(0);
+        let seq = head
+            .checked_add(1)
+            .filter(|n| *n > 0)
+            .ok_or(PalaceError::StoreUnavailable)?;
+        let result = body(&mut tx, seq)?;
+        if tx
+            .execute(
+                "UPDATE worlds SET head_seq = $2 WHERE world = $1",
+                &[&world, &seq],
+            )
+            .map_err(map)?
+            != 1
+        {
+            return Err(PalaceError::StoreUnavailable);
+        }
+        tx.commit().map_err(map)?;
+        Ok(result)
+    }
+}
+
+const INSERT_FACT: &str = "INSERT INTO facts (world, fact_id, timeline, observer, subject, key, valid_from, valid_to, payload) \
+    VALUES ($1, $2, 'main', $3, $4, $5, $6, $7, $8)";
+const CLOSE_FACT: &str = "UPDATE facts SET valid_to = $1 WHERE world = $2 AND fact_id = $3";
+
+fn keyed_plan(
+    tx: &mut postgres::Transaction<'_>,
+    request: &AssertRequest,
+    key: &str,
+) -> Result<KeyedAssertPlan, PalaceError> {
+    let rows = tx
+        .query(
+            "SELECT fact_id, valid_from, valid_to FROM facts \
+        WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3 AND key = $4",
+            &[&request.world, &request.observer, &request.subject, &key],
+        )
+        .map_err(map)?;
+    let slot = rows
+        .into_iter()
+        .map(|row| {
+            Ok(SlotFact {
+                fact_id: positive(row.get(0))?,
+                valid_from: stored_position(&row.get::<_, Vec<u8>>(1))?,
+                valid_to: row
+                    .get::<_, Option<Vec<u8>>>(2)
+                    .as_deref()
+                    .map(stored_position)
+                    .transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>, PalaceError>>()?;
+    plan_keyed_assert(&slot, &request.at)
+}
+
+fn insert_assert(
+    tx: &mut postgres::Transaction<'_>,
+    request: &AssertRequest,
+    seq: i64,
+) -> Result<AssertResult, PalaceError> {
+    let keyed = request
+        .key
+        .as_deref()
+        .map(|key| keyed_plan(tx, request, key))
+        .transpose()?;
+    let at = request.at.to_bytes();
+    let recorded_at = recorded_at_millis()?;
+    tx.execute("INSERT INTO log (world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at) \
+        VALUES ($1, $2, 'assert', NULL, 'main', $3, $4, $5, $6, $7, $8)",
+        &[&request.world, &seq, &request.observer, &request.subject, &request.key, &at, &request.payload, &recorded_at]).map_err(map)?;
+    let valid_to = keyed
+        .as_ref()
+        .and_then(|plan| plan.valid_to.as_ref().map(Position::to_bytes));
+    tx.execute(
+        INSERT_FACT,
+        &[
+            &request.world,
+            &seq,
+            &request.observer,
+            &request.subject,
+            &request.key,
+            &at,
+            &valid_to,
+            &request.payload,
+        ],
+    )
+    .map_err(map)?;
+    if let Some(id) = keyed.and_then(|plan| plan.close) {
+        let id = i64::try_from(id).map_err(|_| PalaceError::StoreUnavailable)?;
+        if tx
+            .execute(CLOSE_FACT, &[&at, &request.world, &id])
+            .map_err(map)?
+            != 1
+        {
+            return Err(PalaceError::StoreUnavailable);
+        }
+    }
+    let seq = positive(seq)?;
+    Ok(AssertResult { fact_id: seq, seq })
+}
+
+fn insert_invalidate(
+    tx: &mut postgres::Transaction<'_>,
+    request: &InvalidateRequest,
+    seq: i64,
+) -> Result<InvalidateResult, PalaceError> {
+    let fact_id = i64::try_from(request.fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+    let row = tx
+        .query_opt(
+            "SELECT valid_from, valid_to, observer, subject, key FROM facts \
+        WHERE world = $1 AND fact_id = $2 AND timeline = 'main'",
+            &[&request.world, &fact_id],
+        )
+        .map_err(map)?;
+    let range = row
+        .as_ref()
+        .map(|row| {
+            Ok(HeldRange {
+                valid_from: stored_position(&row.get::<_, Vec<u8>>(0))?,
+                valid_to: row
+                    .get::<_, Option<Vec<u8>>>(1)
+                    .as_deref()
+                    .map(stored_position)
+                    .transpose()?,
+            })
+        })
+        .transpose()?;
+    plan_invalidate(range.as_ref(), &request.at)?;
+    let row = row.ok_or(PalaceError::FactNotFound)?;
+    let observer: String = row.get(2);
+    let subject: String = row.get(3);
+    let key: Option<String> = row.get(4);
+    let at = request.at.to_bytes();
+    let recorded_at = recorded_at_millis()?;
+    let payload: Vec<u8> = Vec::new();
+    tx.execute("INSERT INTO log (world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at) \
+        VALUES ($1, $2, 'invalidate', $3, 'main', $4, $5, $6, $7, $8, $9)",
+        &[&request.world, &seq, &fact_id, &observer, &subject, &key, &at, &payload, &recorded_at]).map_err(map)?;
+    if tx
+        .execute(CLOSE_FACT, &[&at, &request.world, &fact_id])
+        .map_err(map)?
+        != 1
+    {
+        return Err(PalaceError::StoreUnavailable);
+    }
+    Ok(InvalidateResult {
+        seq: positive(seq)?,
+    })
+}
+
+fn insert_revert(
+    tx: &mut postgres::Transaction<'_>,
+    request: &RevertRequest,
+    new_seq: i64,
+) -> Result<RevertResult, PalaceError> {
+    let target_seq = i64::try_from(request.seq).map_err(|_| PalaceError::StoreUnavailable)?;
+    let target = tx
+        .query_opt(
+            "SELECT op, target_seq, observer, subject, key, at FROM log \
+        WHERE world = $1 AND seq = $2 AND timeline = 'main'",
+            &[&request.world, &target_seq],
+        )
+        .map_err(map)?
+        .ok_or(PalaceError::RevertTargetMissing)?;
+    let observer: Option<String> = target.get(2);
+    let subject: Option<String> = target.get(3);
+    let key: Option<String> = target.get(4);
+    let at: Option<Vec<u8>> = target.get(5);
+    let observer = observer
+        .filter(|v| !v.is_empty())
+        .ok_or(PalaceError::StoreUnavailable)?;
+    let subject = subject
+        .filter(|v| !v.is_empty())
+        .ok_or(PalaceError::StoreUnavailable)?;
+    if key.as_deref().is_some_and(str::is_empty) {
+        return Err(PalaceError::StoreUnavailable);
+    }
+    let at = at.ok_or(PalaceError::StoreUnavailable)?;
+    let position = stored_position(&at)?;
+    if target_seq >= new_seq {
+        return Err(PalaceError::StoreUnavailable);
+    }
+
+    let rows = tx.query("SELECT seq, op, target_seq, key, at, payload FROM log \
+        WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3 AND seq < $4 ORDER BY seq",
+        &[&request.world, &observer, &subject, &new_seq]).map_err(map)?;
+    let mut entries = rows
+        .into_iter()
+        .map(|row| {
+            let key: Option<String> = row.get(3);
+            if key.as_deref().is_some_and(str::is_empty) {
+                return Err(PalaceError::StoreUnavailable);
+            }
+            let op: String = row.get(1);
+            Ok(LogEntry {
+                seq: positive(row.get(0))?,
+                op: parse_op(&op)?,
+                target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
+                key,
+                at: stored_position(&row.get::<_, Vec<u8>>(4))?,
+                payload: row.get(5),
+            })
+        })
+        .collect::<Result<Vec<_>, PalaceError>>()?;
+    let inactive = inactive_seqs(&entries).map_err(|_| PalaceError::StoreUnavailable)?;
+    if inactive.contains(&request.seq) {
+        return Err(PalaceError::RevertTargetInactive);
+    }
+    let new_seq_u64 = positive(new_seq)?;
+    entries.push(LogEntry {
+        seq: new_seq_u64,
+        op: Op::Revert,
+        target_seq: Some(request.seq),
+        key: key.clone(),
+        at: position,
+        payload: Vec::new(),
+    });
+    let facts = match replay_pair(&entries) {
+        Ok(facts) => facts,
+        Err(ReplayError::Conflict) => return Err(PalaceError::RevertConflict),
+        Err(ReplayError::Unavailable) => return Err(PalaceError::StoreUnavailable),
+    };
+    let recorded_at = recorded_at_millis()?;
+    let payload: Vec<u8> = Vec::new();
+    tx.execute("INSERT INTO log (world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at) \
+        VALUES ($1, $2, 'revert', $3, 'main', $4, $5, $6, $7, $8, $9)",
+        &[&request.world, &new_seq, &target_seq, &observer, &subject, &key, &at, &payload, &recorded_at]).map_err(map)?;
+    tx.execute("DELETE FROM facts WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3",
+        &[&request.world, &observer, &subject]).map_err(map)?;
+    for fact in facts {
+        let fact_id = i64::try_from(fact.id).map_err(|_| PalaceError::StoreUnavailable)?;
+        let valid_from = fact.valid_from.to_bytes();
+        let valid_to = fact.valid_to.as_ref().map(Position::to_bytes);
+        tx.execute(
+            INSERT_FACT,
+            &[
+                &request.world,
+                &fact_id,
+                &observer,
+                &subject,
+                &fact.key,
+                &valid_from,
+                &valid_to,
+                &fact.payload,
+            ],
+        )
+        .map_err(map)?;
+    }
+    Ok(RevertResult { seq: new_seq_u64 })
 }
 
 #[cfg(test)]
@@ -278,7 +643,10 @@ mod tests {
         poller.join().unwrap();
 
         let poll_failure = poll_error.lock().unwrap().clone();
-        assert!(poll_failure.is_none(), "poll query failed: {poll_failure:?}");
+        assert!(
+            poll_failure.is_none(),
+            "poll query failed: {poll_failure:?}"
+        );
         assert!(
             !seen_gap.load(std::sync::atomic::Ordering::Relaxed),
             "committed seqs had a gap"
@@ -346,7 +714,6 @@ mod tests {
     fn poll_waiter(
         admin: &mut postgres::Client,
         raw_pid: i32,
-        baseline_pids: &[i32],
         timeout: std::time::Duration,
     ) -> i32 {
         let deadline = std::time::Instant::now() + timeout;
@@ -362,9 +729,8 @@ mod tests {
                       AND holding.pid = $1 \
                      WHERE waiting.locktype = 'transactionid' \
                        AND waiting.granted = false \
-                       AND waiting.pid <> $1 \
-                       AND waiting.pid <> ALL($2)",
-                    &[&raw_pid, &baseline_pids],
+                       AND waiting.pid <> $1",
+                    &[&raw_pid],
                 )
                 .unwrap();
             if let Some(row) = rows.into_iter().next() {
@@ -395,7 +761,10 @@ mod tests {
             .unwrap();
 
         let mut raw = postgres::Client::connect(&url, postgres::NoTls).unwrap();
-        let raw_pid: i32 = raw.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
+        let raw_pid: i32 = raw
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
         let mut raw_tx = raw.transaction().unwrap();
         raw_tx
             .query_one(
@@ -405,13 +774,6 @@ mod tests {
             .unwrap();
 
         let mut poll_admin = postgres::Client::connect(&base_url, postgres::NoTls).unwrap();
-        let baseline_rows = poll_admin
-            .query(
-                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1",
-                &[&raw_pid],
-            )
-            .unwrap();
-        let baseline_pids: Vec<i32> = baseline_rows.iter().map(|row| row.get(0)).collect();
 
         let done_a: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -432,12 +794,9 @@ mod tests {
             result
         });
 
-        let waiting_pid = poll_waiter(
-            &mut poll_admin,
-            raw_pid,
-            &baseline_pids,
-            std::time::Duration::from_secs(5),
-        );
+        // A pooled connection may have existed before this write; the lock edge
+        // to raw_pid identifies the waiter even when its connection is reused.
+        let waiting_pid = poll_waiter(&mut poll_admin, raw_pid, std::time::Duration::from_secs(5));
         let blocking: bool = poll_admin
             .query_one(
                 "SELECT $1 = ANY(pg_blocking_pids($2))",
@@ -445,7 +804,10 @@ mod tests {
             )
             .unwrap()
             .get(0);
-        assert!(blocking, "raw session should be blocking the world-A writer");
+        assert!(
+            blocking,
+            "raw session should be blocking the world-A writer"
+        );
 
         palace
             .assert(AssertRequest {
