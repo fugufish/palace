@@ -1,5 +1,5 @@
 # QA Plan: Elixir binding
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Elixir binding (#12)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@c5f861015332332d9f7024d50e6b28a61bee2c57
 
