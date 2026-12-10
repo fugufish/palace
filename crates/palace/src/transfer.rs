@@ -1,13 +1,139 @@
-use crate::{FactRow, HistoryEntry, PalaceError};
+use std::collections::BTreeMap;
 
-pub(crate) fn encode(_entries: &[HistoryEntry]) -> Vec<u8> {
-    unimplemented!()
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+
+use crate::replay::{LogEntry, replay_pair};
+use crate::{FactRow, HistoryEntry, Op, PalaceError, Position};
+
+#[derive(Serialize, Deserialize)]
+struct TransferDocument {
+    version: u32,
+    entries: Vec<TransferEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TransferEntry {
+    seq: u64,
+    op: String,
+    target_seq: Option<u64>,
+    timeline: String,
+    observer: String,
+    subject: String,
+    key: Option<String>,
+    at: Vec<i64>,
+    payload: String,
+    recorded_at: u64,
+}
+
+pub(crate) fn encode(entries: &[HistoryEntry]) -> Vec<u8> {
+    let mut entries = entries.to_vec();
+    entries.sort_by_key(|entry| entry.seq);
+    let entries = entries
+        .iter()
+        .map(|entry| TransferEntry {
+            seq: entry.seq,
+            op: match entry.op {
+                Op::Assert => "assert",
+                Op::Invalidate => "invalidate",
+                Op::Revert => "revert",
+            }
+            .into(),
+            target_seq: entry.target_seq,
+            timeline: entry.timeline.clone(),
+            observer: entry.observer.clone(),
+            subject: entry.subject.clone(),
+            key: entry.key.clone(),
+            at: entry.at.as_slice().to_vec(),
+            payload: STANDARD.encode(&entry.payload),
+            recorded_at: entry.recorded_at,
+        })
+        .collect();
+    serde_json::to_vec(&TransferDocument {
+        version: 1,
+        entries,
+    })
+    .expect("transfer document contains only serializable values")
 }
 
 pub(crate) fn decode_and_validate(
-    _document: &[u8],
+    document: &[u8],
 ) -> Result<(Vec<HistoryEntry>, Vec<FactRow>), PalaceError> {
-    Err(PalaceError::StoreUnavailable)
+    let parsed: TransferDocument =
+        serde_json::from_slice(document).map_err(|_| PalaceError::ImportInvalid)?;
+    if parsed.version != 1 {
+        return Err(PalaceError::ImportInvalid);
+    }
+
+    let mut entries = Vec::with_capacity(parsed.entries.len());
+    for entry in parsed.entries {
+        let op = match entry.op.as_str() {
+            "assert" => Op::Assert,
+            "invalidate" => Op::Invalidate,
+            "revert" => Op::Revert,
+            _ => return Err(PalaceError::ImportInvalid),
+        };
+        if entry.timeline != "main"
+            || entry.observer.is_empty()
+            || entry.subject.is_empty()
+            || entry.key.as_ref().is_some_and(String::is_empty)
+        {
+            return Err(PalaceError::ImportInvalid);
+        }
+        entries.push(HistoryEntry {
+            seq: entry.seq,
+            op,
+            target_seq: entry.target_seq,
+            timeline: entry.timeline,
+            observer: entry.observer,
+            subject: entry.subject,
+            key: entry.key,
+            at: Position::from_vec(entry.at),
+            payload: STANDARD
+                .decode(entry.payload)
+                .map_err(|_| PalaceError::ImportInvalid)?,
+            recorded_at: entry.recorded_at,
+        });
+    }
+
+    entries.sort_by_key(|entry| entry.seq);
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.seq != (index as u64) + 1 {
+            return Err(PalaceError::ImportInvalid);
+        }
+    }
+
+    let mut pairs: BTreeMap<(&str, &str), Vec<LogEntry>> = BTreeMap::new();
+    for entry in &entries {
+        pairs
+            .entry((&entry.observer, &entry.subject))
+            .or_default()
+            .push(LogEntry {
+                seq: entry.seq,
+                op: entry.op,
+                target_seq: entry.target_seq,
+                key: entry.key.clone(),
+                at: entry.at.clone(),
+                payload: entry.payload.clone(),
+            });
+    }
+
+    let mut facts = Vec::new();
+    for ((observer, subject), log) in pairs {
+        for fact in replay_pair(&log).map_err(|_| PalaceError::ImportInvalid)? {
+            facts.push(FactRow {
+                fact_id: fact.id,
+                observer: observer.into(),
+                subject: subject.into(),
+                key: fact.key,
+                timeline: "main".into(),
+                payload: fact.payload,
+                valid_from: fact.valid_from,
+                valid_to: fact.valid_to,
+            });
+        }
+    }
+    Ok((entries, facts))
 }
 
 #[cfg(test)]
