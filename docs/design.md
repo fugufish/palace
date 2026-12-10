@@ -1,6 +1,6 @@
 # Palace design
 
-Status: draft, 2026-12-04; F1–F5 core behavior is implemented in the Rust SQLite backend. Postgres and other planned work remain unimplemented.
+Status: draft, 2026-12-04; F1–F6 core behavior is implemented in the Rust SQLite and Postgres backends. Other planned work remains unimplemented.
 
 ## What Palace is
 

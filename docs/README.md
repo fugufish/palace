@@ -14,7 +14,7 @@ F4 adds `Palace::invalidate`, which ends a fact's held range at a position and a
 
 F5 adds `Palace::revert`, which appends a revert entry and rebuilds the affected observer-subject pair from its log. It can undo an assert, invalidate, or revert; a target that is missing or already reverted returns `revert_target_missing` or `revert_target_inactive`. If replaying the new revert would conflict with later entries, it returns `revert_conflict` and appends nothing. `RecallRequest.as_of_seq` and `RecallAllRequest.as_of_seq` select a log prefix; `None` reads the current head, while a sequence beyond the head returns `seq_out_of_range`. Results report the sequence used, so callers can repeat a read against the same prefix. See [`model.rs`](../crates/palace/src/model.rs), [`palace.rs`](../crates/palace/src/palace.rs), the [SQLite backend](../crates/palace/src/sqlite/mod.rs), and the [replay module](../crates/palace/src/replay.rs).
 
-F6 adds `Palace::open_postgres`, a Postgres store behind the `postgres` crate feature, which stays off by default; `default` remains `["sqlite"]`. `cargo test` runs the Postgres suite too, against the database `compose.yaml` starts (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
+F6 adds `Palace::open_postgres`, a Postgres store behind the `postgres` crate feature, which stays off by default; `default` remains `["sqlite"]`. `Palace::postgres_migrations()` exposes ordered migration batches for host-run migrations. Apply them in version order in a transaction while holding advisory lock `8097872770524053505`, the lock `open_postgres` takes. `cargo test` runs the Postgres suite too, against the database `compose.yaml` starts (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
 ## Build and test
 
