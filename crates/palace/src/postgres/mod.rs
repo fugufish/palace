@@ -75,19 +75,15 @@ const OVERWRITE_FACT_PAYLOAD: &str =
     "UPDATE facts SET payload = $1 WHERE world = $2 AND fact_id = $3 AND timeline = 'main'";
 
 /// Per-address socket cap applied when `open_postgres`'s URL sets no `connect_timeout`.
-#[allow(dead_code)]
 pub(crate) const OPEN_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Backend over one r2d2 pool of blocking Postgres connections.
-#[allow(dead_code)]
 pub(crate) struct PostgresBackend {
-    #[allow(dead_code)]
     pool: r2d2::Pool<r2d2_postgres::PostgresConnectionManager<postgres::NoTls>>,
 }
 
 /// Maps a `postgres` or `r2d2` error to a [`PalaceError`], without the connection string or
 /// any source text in the result.
-#[allow(dead_code)]
 pub(crate) fn map(_error: impl std::error::Error) -> PalaceError {
     PalaceError::StoreUnavailable
 }
@@ -156,41 +152,36 @@ impl Backend for PostgresBackend {
         require_non_empty("world", &request.world)?;
         require_non_empty("observer", &request.observer)?;
         require_non_empty("subject", &request.subject)?;
-        let mut conn = self.pool.get().map_err(map)?;
-        let head = conn
-            .query_opt(
-                "SELECT head_seq FROM worlds WHERE world = $1",
-                &[&request.world],
-            )
-            .map_err(map)?
-            .map_or(0, |row| row.get::<_, i64>(0));
-        let rows = conn.query("SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
+        self.read(|tx| {
+            let head = head_seq(tx, &request.world)?;
+            let rows = tx.query("SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
             FROM log WHERE world = $1 AND timeline = 'main' AND observer = $2 AND subject = $3 ORDER BY seq",
             &[&request.world, &request.observer, &request.subject]).map_err(map)?;
-        let entries = rows
-            .into_iter()
-            .map(|row| {
-                let op: String = row.get(1);
-                Ok(HistoryEntry {
-                    seq: positive(row.get(0))?,
-                    op: parse_op(&op)?,
-                    target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
-                    timeline: row.get(3),
-                    observer: row.get(4),
-                    subject: row.get(5),
-                    key: row.get(6),
-                    at: stored_position(&row.get::<_, Vec<u8>>(7))?,
-                    payload: row.get(8),
-                    recorded_at: positive(row.get(9))?,
+            let entries = rows
+                .into_iter()
+                .map(|row| {
+                    let op: String = row.get(1);
+                    Ok(HistoryEntry {
+                        seq: positive(row.get(0))?,
+                        op: parse_op(&op)?,
+                        target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
+                        timeline: row.get(3),
+                        observer: row.get(4),
+                        subject: row.get(5),
+                        key: row.get(6),
+                        at: stored_position(&row.get::<_, Vec<u8>>(7))?,
+                        payload: row.get(8),
+                        recorded_at: positive(row.get(9))?,
+                    })
                 })
+                .collect::<Result<Vec<_>, PalaceError>>()?;
+            Ok(HistoryResult {
+                world: request.world.clone(),
+                observer: request.observer.clone(),
+                subject: request.subject.clone(),
+                as_of_seq: positive(head)?,
+                entries,
             })
-            .collect::<Result<Vec<_>, PalaceError>>()?;
-        Ok(HistoryResult {
-            world: request.world.clone(),
-            observer: request.observer.clone(),
-            subject: request.subject.clone(),
-            as_of_seq: positive(head)?,
-            entries,
         })
     }
 
@@ -976,6 +967,64 @@ mod tests {
         let sep = if base_url.contains('?') { "&" } else { "?" };
         let url = format!("{base_url}{sep}options=-csearch_path={schema}");
         (admin, schema, url)
+    }
+
+    #[test]
+    fn history_snapshot_is_consistent_under_concurrent_writes() {
+        let base_url = require_test_url();
+        let (mut admin, schema, url) = fresh_schema_url(&base_url, "history_snapshot");
+        let palace = std::sync::Arc::new(Palace::open_postgres(&url).unwrap());
+        let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+
+        let writers: Vec<_> = (0..2)
+            .map(|_| {
+                let palace = palace.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..25 {
+                        palace
+                            .assert(AssertRequest {
+                                world: "history-world".to_string(),
+                                observer: "reader".to_string(),
+                                subject: "subject".to_string(),
+                                key: None,
+                                at: Position::from_slice(&[1]),
+                                payload: vec![1],
+                            })
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let palace = palace.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..75 {
+                        let history = palace
+                            .history(HistoryRequest {
+                                world: "history-world".to_string(),
+                                observer: "reader".to_string(),
+                                subject: "subject".to_string(),
+                            })
+                            .unwrap();
+                        let seqs: Vec<_> = history.entries.iter().map(|entry| entry.seq).collect();
+                        assert_eq!(seqs, (1..=history.as_of_seq).collect::<Vec<_>>());
+                    }
+                })
+            })
+            .collect();
+
+        for thread in writers.into_iter().chain(readers) {
+            thread.join().unwrap();
+        }
+        drop(palace);
+        admin
+            .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
+            .unwrap();
     }
 
     #[test]

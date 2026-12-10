@@ -4,11 +4,9 @@ use crate::error::PalaceError;
 use crate::model::PostgresMigration;
 
 /// Schema version this library opens and writes.
-#[allow(dead_code)]
 pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Advisory lock key `open` takes while migrating (decimal `8097872770524053505`).
-#[allow(dead_code)]
 pub(crate) const MIGRATION_ADVISORY_KEY: i64 = 0x7061_6C61_6365_0001;
 
 /// Statements that create the version-1 tables and indexes.
