@@ -1,5 +1,5 @@
 # Elixir export and import
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Elixir export and import (#13)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@789d927
 **User-visible:** no — library API only; the PRD says F9 changes no user interface. There is no UX document, no sign-off sheet, and no seed data, throwaway accounts, feature flags, or product reset step. Every scenario is an automated test (`cargo test` for the NIF crate's own build, `mix test` for the binding); the Postgres case is gated on `PALACE_TEST_POSTGRES_URL` exactly as F8's Postgres test already is.
