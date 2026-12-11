@@ -152,7 +152,8 @@ fn history_entry_map<'a>(env: Env<'a>, entry: HistoryEntry) -> HistoryEntryMap<'
         Op::Assert => "assert",
         Op::Invalidate => "invalidate",
         Op::Revert => "revert",
-        _ => unreachable!("unknown history operation"),
+        // `Op` is non-exhaustive: surface a future variant instead of panicking.
+        _ => "unknown",
     };
     HistoryEntryMap {
         seq: entry.seq,

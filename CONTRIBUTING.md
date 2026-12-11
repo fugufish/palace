@@ -38,7 +38,7 @@ mix deps.get
 mix test
 ```
 
-`mix test` builds the `palace_nif` Rustler NIF from source; there is no precompiled NIF or Hex package to fetch. Tests use temporary SQLite files and isolated worlds, so they need no seed data or accounts.
+`mix test` builds the `palace_nif` Rustler NIF from source; there is no precompiled NIF or Hex package to fetch. Some tests shell out to the `sqlite3` command-line tool to inspect stored bytes, so install it as well. Tests use temporary SQLite files and isolated worlds, so they need no seed data or accounts.
 
 The Postgres Elixir test needs the same Compose database as the Rust suite. `PALACE_PG_PORT` selects the Compose host port; `PALACE_TEST_POSTGRES_URL` must use that same port:
 
