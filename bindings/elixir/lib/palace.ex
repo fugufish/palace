@@ -37,6 +37,9 @@ defmodule Palace do
     end
   end
 
+  def export(handle, world), do: Native.export(handle, world)
+  def import(handle, world, document), do: Native.import(handle, world, document)
+
   def history(handle, world, filter) do
     case Native.history(handle, world, filter) do
       {:ok, %{entries: entries} = result} ->

@@ -167,8 +167,18 @@ fn elixir_binding_builds_from_source() {
 fn readme_demonstrates_elixir_binding() {
     let (_, root) = paths();
     let readme = fs::read_to_string(root.join("README.md")).unwrap();
-    let example = readme.split("```elixir").nth(1).expect("Elixir example");
-    for call in ["Palace.open_sqlite", "Palace.assert", "Palace.recall"] {
-        assert!(example.contains(call), "missing {call}");
+    let after_heading = readme
+        .split("## Elixir binding")
+        .nth(1)
+        .expect("Elixir binding section");
+    let section = after_heading.split("\n## ").next().unwrap();
+    for call in [
+        "Palace.open_sqlite",
+        "Palace.assert",
+        "Palace.recall",
+        "Palace.export",
+        "Palace.import",
+    ] {
+        assert!(section.contains(call), "missing {call}");
     }
 }

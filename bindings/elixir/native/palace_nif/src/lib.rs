@@ -112,6 +112,10 @@ struct HistoryMap<'a> {
     as_of_seq: u64,
     entries: Vec<HistoryEntryMap<'a>>,
 }
+#[derive(NifMap)]
+struct ImportMap {
+    head_seq: u64,
+}
 
 fn bytes<'a>(env: Env<'a>, value: Vec<u8>) -> Binary<'a> {
     NewBinary::from_iter(env, value.into_iter()).into()
@@ -364,6 +368,31 @@ fn history(
                 .collect(),
         })
         .map_err(|error| palace_error_term(env, error))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn export(env: Env<'_>, handle: ResourceArc<PalaceResource>, world: String) -> Result<Binary<'_>, ErrorMap> {
+    // Stub for Task 1: Task 2 replaces this body with `handle.0.export(&world)`.
+    let _ = (&handle, &world);
+    Err(ErrorMap {
+        code: Atom::from_str(env, "not_implemented").expect("not_implemented atom"),
+        message: "export not implemented".to_string(),
+    })
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn import(
+    env: Env<'_>,
+    handle: ResourceArc<PalaceResource>,
+    world: String,
+    document: Binary<'_>,
+) -> Result<ImportMap, ErrorMap> {
+    // Stub for Task 1: Task 2 replaces this body with `handle.0.import(&world, document.as_slice())`.
+    let _ = (&handle, &world, &document);
+    Err(ErrorMap {
+        code: Atom::from_str(env, "not_implemented").expect("not_implemented atom"),
+        message: "import not implemented".to_string(),
+    })
 }
 
 #[cfg(feature = "test_support")]
