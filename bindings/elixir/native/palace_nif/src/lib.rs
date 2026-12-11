@@ -112,6 +112,10 @@ struct HistoryMap<'a> {
     as_of_seq: u64,
     entries: Vec<HistoryEntryMap<'a>>,
 }
+#[derive(NifMap)]
+struct ImportMap {
+    head_seq: u64,
+}
 
 fn bytes<'a>(env: Env<'a>, value: Vec<u8>) -> Binary<'a> {
     NewBinary::from_iter(env, value.into_iter()).into()
@@ -362,6 +366,31 @@ fn history(
                 .into_iter()
                 .map(|e| history_entry_map(env, e))
                 .collect(),
+        })
+        .map_err(|error| palace_error_term(env, error))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn export(env: Env<'_>, handle: ResourceArc<PalaceResource>, world: String) -> Result<Binary<'_>, ErrorMap> {
+    handle
+        .0
+        .export(&world)
+        .map(|value| bytes(env, value))
+        .map_err(|error| palace_error_term(env, error))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn import(
+    env: Env<'_>,
+    handle: ResourceArc<PalaceResource>,
+    world: String,
+    document: Binary<'_>,
+) -> Result<ImportMap, ErrorMap> {
+    handle
+        .0
+        .import(&world, document.as_slice())
+        .map(|result| ImportMap {
+            head_seq: result.head_seq,
         })
         .map_err(|error| palace_error_term(env, error))
 }

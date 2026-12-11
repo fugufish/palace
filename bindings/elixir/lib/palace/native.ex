@@ -13,6 +13,8 @@ defmodule Palace.Native do
   def recall(_handle, _world, _observer, _subject, _options), do: :erlang.nif_error(:nif_not_loaded)
   def recall_all(_handle, _world, _observer, _options), do: :erlang.nif_error(:nif_not_loaded)
   def history(_handle, _world, _filter), do: :erlang.nif_error(:nif_not_loaded)
+  def export(_handle, _world), do: :erlang.nif_error(:nif_not_loaded)
+  def import(_handle, _world, _document), do: :erlang.nif_error(:nif_not_loaded)
   if Mix.env() == :test do
     def test_hold_sqlite_lock(_path, _millis), do: :erlang.nif_error(:nif_not_loaded)
   end
