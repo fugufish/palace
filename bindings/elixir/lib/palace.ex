@@ -37,8 +37,16 @@ defmodule Palace do
     end
   end
 
+  @spec export(reference(), String.t()) :: {:ok, binary()} | {:error, map()}
   def export(handle, world), do: Native.export(handle, world)
-  def import(handle, world, document), do: Native.import(handle, world, document)
+
+  @spec import(reference(), String.t(), binary()) ::
+          {:ok, %{head_seq: non_neg_integer()}} | {:error, map()}
+  def import(handle, world, document) when is_binary(document),
+    do: Native.import(handle, world, document)
+
+  def import(_handle, _world, _document),
+    do: {:error, %{code: :import_invalid, message: "document must be a binary"}}
 
   def history(handle, world, filter) do
     case Native.history(handle, world, filter) do
