@@ -25,3 +25,7 @@ postgres = { version = "0.19" }
 default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 postgres = ["dep:postgres", "dep:r2d2", "dep:r2d2_postgres"]
+
+[[example]]
+name = "recall_bench"
+required-features = ["postgres"]
