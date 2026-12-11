@@ -1,0 +1,23 @@
+# Sign-off: F8 Elixir binding
+**Feature:** F8 Elixir binding (#12)
+**Readiness:** Unverified
+
+| Id | Scenario | Mode | User-facing | QA | User | Note |
+|---|---|---|---|---|---|---|
+| S1 | `bindings/elixir` is a Mix project, the Rustler NIF crate is a workspace member and compiles from source, and no precompiled NIF dependency or checksum file is used. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S2 | The README binding section demonstrates opening a store and calling `assert` and `recall` from Elixir. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S3 | `mix.exs` and CI declare Elixir 1.18 and OTP 27. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S4 | Maps with binary keys, lists, strings, booleans, nil, integers, and floats round-trip through SQLite `assert`/`recall`, with payloads stored as JSON bytes. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S5 | An unsupported atom payload returns `{:error, %{code: :json_unsupported}}` and leaves the log head unchanged. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S6 | A map with an atom key is rejected as `json_unsupported` without changing the log head. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S7 | A tuple payload is rejected as `json_unsupported` without raising or changing the log head. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S8 | The UTC instant `2023-06-09T17:45:00Z` converts to `[1686332700000000]`. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S9 | Position `[2, 5]` passed to `assert` is returned unchanged by `recall`. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S10 | `duplicate_start`, `invalidate_out_of_range`, and `revert_target_missing` return error maps with the matching Rust variant atom and message, without raising. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S11 | On one SQLite world, `open`, `assert`, `invalidate`, `revert`, `recall` with `as_of_seq` and `with_previous`, `recall_all`, and `history` return `{:ok, _}` for valid arguments. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S12 | Fifty processes assert distinct facts into one world; history contains all facts, sequences are contiguous from 1, and each fact id equals its sequence. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S13 | While a raw SQLite lock is held for 500ms and a store call remains in flight, unrelated bounded work completes on a normal scheduler; the store call completes after release. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S14 | With `PALACE_TEST_POSTGRES_URL` unset, the Postgres Elixir test run fails and names the variable. | automated | n | Pass |  | Controller host check: `mix test test/postgres_test.exs` with the variable unset exits 2, System.EnvError names PALACE_TEST_POSTGRES_URL. |
+| S15 | With `PALACE_TEST_POSTGRES_URL` set to the Compose database, an Elixir `assert` followed by `recall` succeeds against Postgres. | automated | n | Pass |  | QA run 20261211T165059-qa-e639de: cargo test 180 passed, mix test 13 passed, with Compose Postgres. |
+| S16 | `.maestro/config.yml` runs `cargo test` followed by `mix test` in `bindings/elixir`, and a failing Elixir test propagates as command failure. | automated | n | Pass |  | Controller host check: temporary failing ExUnit test made the combined command exit 2; temp test removed. |
+| S17 | CI runs plain `cargo test` with `PALACE_TEST_POSTGRES_URL` set, then Elixir tests against source in the Elixir 1.18/OTP 27 environment. | automated | n | Pass |  | PR #23 CI run (Rust 1.91, Elixir 1.18/OTP 27, Postgres 16) green at 0df9d3e. |
