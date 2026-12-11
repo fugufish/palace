@@ -1,0 +1,16 @@
+[package]
+name = "palace_nif"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+palace = { path = "../../../../crates/palace", features = ["sqlite", "postgres"] }
+rustler = "0.38"
+rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
+
+[features]
+test_support = ["dep:rusqlite"]

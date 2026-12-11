@@ -16,6 +16,8 @@ F5 adds `Palace::revert`, which appends a revert entry and rebuilds the affected
 
 F6 adds `Palace::open_postgres`, a Postgres store behind the `postgres` crate feature, which stays off by default; `default` remains `["sqlite"]`. `Palace::postgres_migrations()` exposes ordered migration batches for host-run migrations. Apply them in version order in a transaction while holding advisory lock `8097872770524053505`, the lock `open_postgres` takes. `cargo test` runs the Postgres suite too, against the database `compose.yaml` starts (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
+F8 adds an Elixir binding in `bindings/elixir`, a Rustler NIF built from source against this workspace. The root [README](../README.md) has a runnable Elixir example; see [`CONTRIBUTING.md`](../CONTRIBUTING.md) for the Elixir test suite and its Postgres setup.
+
 F10 adds a local recall benchmark example at [`recall_bench.rs`](../crates/palace/examples/recall_bench.rs), gated on the `postgres` feature. With `PALACE_TEST_POSTGRES_URL` set to a Postgres database where the user can create and drop schemas, run `cargo run --release --example recall_bench --features postgres` from the repository root. It seeds 10,000 keyed facts in temporary SQLite and isolated Postgres stores, warms each store, then reports one current-state recall duration per backend. The duration is descriptive; the benchmark has no threshold and is not run in CI. See the root [README benchmark instructions](../README.md#benchmark).
 
 ## Build and test
