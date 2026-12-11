@@ -173,6 +173,15 @@ Open a SQLite store, `assert` a payload, and `recall` it back:
   Palace.recall(handle, %{world: "wheel-of-time", observer: "rand", subject: "moiraine", at: [1]})
 ```
 
+Export that world from SQLite and import it into Postgres. The destination world must be empty.
+
+```elixir
+world = "wheel-of-time"
+{:ok, document} = Palace.export(handle, world)
+{:ok, dest_handle} = Palace.open_postgres(System.fetch_env!("PALACE_TEST_POSTGRES_URL"))
+{:ok, %{head_seq: _}} = Palace.import(dest_handle, world, document)
+```
+
 To build and test the binding locally, install Elixir 1.18+/OTP 27+ and Rust 1.91, then run:
 
 ```sh
