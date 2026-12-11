@@ -1,5 +1,5 @@
 # QA Plan: Elixir export and import
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Elixir export and import (#13)
 **PRD:** .maestro/docs/prd/2026-12-04-palace-core.md@789d927
 
