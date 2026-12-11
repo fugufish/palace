@@ -151,6 +151,38 @@ The example seeds 10,000 keyed facts in each store, then reports one warmed curr
 
 Contributors can find test suite instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Elixir binding
+
+`bindings/elixir` wraps Palace in an Elixir module backed by a Rustler NIF that builds from source against this workspace; there is no Hex package or precompiled NIF yet.
+
+Open a SQLite store, `assert` a payload, and `recall` it back:
+
+```elixir
+{:ok, handle} = Palace.open_sqlite("palace.sqlite3")
+
+{:ok, %{fact_id: fact_id}} =
+  Palace.assert(handle, %{
+    world: "wheel-of-time",
+    observer: "rand",
+    subject: "moiraine",
+    at: [1],
+    payload: %{"alive" => true}
+  })
+
+{:ok, %{memories: [%{payload: payload}]}} =
+  Palace.recall(handle, %{world: "wheel-of-time", observer: "rand", subject: "moiraine", at: [1]})
+```
+
+To build and test the binding locally, install Elixir 1.18+/OTP 27+ and Rust 1.91, then run:
+
+```sh
+cd bindings/elixir
+mix deps.get
+mix test
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the Postgres setup the Elixir Postgres test needs.
+
 ## Licence
 
 MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

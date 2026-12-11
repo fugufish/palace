@@ -20,3 +20,12 @@ jobs:
         run: cargo test
         env:
           PALACE_TEST_POSTGRES_URL: postgres://palace:palace@127.0.0.1:5432/palace
+      - name: beam
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.18"
+          otp-version: "27"
+      - name: mix test
+        run: cd bindings/elixir && mix deps.get && mix test
+        env:
+          PALACE_TEST_POSTGRES_URL: postgres://palace:palace@127.0.0.1:5432/palace

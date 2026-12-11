@@ -4,7 +4,7 @@ multiplexer: herdr
 issue_tracker: {kind: github}
 docs_paths: ["docs/**"]
 default_timeout_min: 60
-workflow: {test_command: cargo test}
+workflow: {test_command: cargo test && (cd bindings/elixir && mix test)}
 weights: {light: [free-cloud, luna], standard: [free-cloud, luna, sonnet, grok-fast], heavy: [sonnet, sol, grok]}
 
 # Cheapest first. Prices are USD per million tokens.
