@@ -74,6 +74,14 @@ const WORLDS_ROWS_QUERY: &str = "SELECT COUNT(*) FROM worlds WHERE world = $1";
 const OVERWRITE_FACT_PAYLOAD: &str =
     "UPDATE facts SET payload = $1 WHERE world = $2 AND fact_id = $3 AND timeline = 'main'";
 
+const LOAD_WORLD_LOG: &str = "SELECT seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at \
+     FROM log WHERE world = $1 ORDER BY seq";
+
+const IMPORT_LOG_EXISTS: &str = "SELECT COUNT(*) FROM log WHERE world = $1";
+
+const INSERT_LOG_ENTRY: &str = "INSERT INTO log (world, seq, op, target_seq, timeline, observer, subject, key, at, payload, recorded_at) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+
 /// Per-address socket cap applied when `open_postgres`'s URL sets no `connect_timeout`.
 pub(crate) const OPEN_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -112,6 +120,138 @@ pub(crate) fn open(url: &str) -> Result<Palace, PalaceError> {
 }
 
 impl Backend for PostgresBackend {
+    fn read_log(&self, world: &str) -> Result<Vec<HistoryEntry>, PalaceError> {
+        self.read(|tx| {
+            let rows = tx.query(LOAD_WORLD_LOG, &[&world]).map_err(map)?;
+            rows.into_iter()
+                .map(|row| {
+                    let op: String = row.get(1);
+                    Ok(HistoryEntry {
+                        seq: positive(row.get(0))?,
+                        op: parse_op(&op)?,
+                        target_seq: row.get::<_, Option<i64>>(2).map(positive).transpose()?,
+                        timeline: row.get(3),
+                        observer: row.get(4),
+                        subject: row.get(5),
+                        key: row.get(6),
+                        at: stored_position(&row.get::<_, Vec<u8>>(7))?,
+                        payload: row.get(8),
+                        recorded_at: positive(row.get(9))?,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn import_log(
+        &self,
+        world: &str,
+        entries: &[HistoryEntry],
+        facts: &[FactRow],
+    ) -> Result<(), PalaceError> {
+        if entries.is_empty() {
+            return self.read(|tx| {
+                let count: i64 = tx
+                    .query_one(IMPORT_LOG_EXISTS, &[&world])
+                    .map_err(map)?
+                    .get(0);
+                if count > 0 {
+                    Err(PalaceError::ImportNotEmpty)
+                } else {
+                    Ok(())
+                }
+            });
+        }
+
+        let mut conn = self.pool.get().map_err(map)?;
+        let mut tx = conn.transaction().map_err(map)?;
+        tx.execute(
+            "INSERT INTO worlds (world, head_seq) VALUES ($1, 0) ON CONFLICT (world) DO NOTHING",
+            &[&world],
+        )
+        .map_err(map)?;
+        tx.query_one(
+            "SELECT head_seq FROM worlds WHERE world = $1 FOR UPDATE",
+            &[&world],
+        )
+        .map_err(map)?;
+        let count: i64 = tx
+            .query_one(IMPORT_LOG_EXISTS, &[&world])
+            .map_err(map)?
+            .get(0);
+        if count > 0 {
+            tx.rollback().map_err(map)?;
+            return Err(PalaceError::ImportNotEmpty);
+        }
+
+        for entry in entries {
+            let seq = i64::try_from(entry.seq).map_err(|_| PalaceError::StoreUnavailable)?;
+            let target_seq = entry
+                .target_seq
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| PalaceError::StoreUnavailable)?;
+            let recorded_at =
+                i64::try_from(entry.recorded_at).map_err(|_| PalaceError::StoreUnavailable)?;
+            let at = entry.at.to_bytes();
+            let op = op_name(entry.op)?;
+            tx.execute(
+                INSERT_LOG_ENTRY,
+                &[
+                    &world,
+                    &seq,
+                    &op,
+                    &target_seq,
+                    &entry.timeline,
+                    &entry.observer,
+                    &entry.subject,
+                    &entry.key,
+                    &at,
+                    &entry.payload,
+                    &recorded_at,
+                ],
+            )
+            .map_err(map)?;
+        }
+
+        for fact in facts {
+            let fact_id = i64::try_from(fact.fact_id).map_err(|_| PalaceError::StoreUnavailable)?;
+            let valid_from = fact.valid_from.to_bytes();
+            let valid_to = fact.valid_to.as_ref().map(Position::to_bytes);
+            tx.execute(
+                INSERT_FACT,
+                &[
+                    &world,
+                    &fact_id,
+                    &fact.observer,
+                    &fact.subject,
+                    &fact.key,
+                    &valid_from,
+                    &valid_to,
+                    &fact.payload,
+                ],
+            )
+            .map_err(map)?;
+        }
+
+        // Guarded by the `entries.is_empty()` early return above.
+        let head_seq = i64::try_from(entries.last().expect("non-empty").seq)
+            .map_err(|_| PalaceError::StoreUnavailable)?;
+        if tx
+            .execute(
+                "UPDATE worlds SET head_seq = $2 WHERE world = $1",
+                &[&world, &head_seq],
+            )
+            .map_err(map)?
+            != 1
+        {
+            return Err(PalaceError::StoreUnavailable);
+        }
+
+        tx.commit().map_err(map)?;
+        Ok(())
+    }
+
     fn assert(&self, request: &AssertRequest) -> Result<AssertResult, PalaceError> {
         require_non_empty("world", &request.world)?;
         require_non_empty("observer", &request.observer)?;
@@ -256,6 +396,14 @@ fn parse_op(op: &str) -> Result<Op, PalaceError> {
         "invalidate" => Ok(Op::Invalidate),
         "revert" => Ok(Op::Revert),
         _ => Err(PalaceError::StoreUnavailable),
+    }
+}
+
+fn op_name(op: Op) -> Result<&'static str, PalaceError> {
+    match op {
+        Op::Assert => Ok("assert"),
+        Op::Invalidate => Ok("invalidate"),
+        Op::Revert => Ok("revert"),
     }
 }
 

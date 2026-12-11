@@ -66,3 +66,87 @@ impl Drop for Postgres {
 }
 
 suite::conformance_suite!(Postgres);
+
+#[test]
+fn cross_backend_round_trip_sqlite_postgres_sqlite() {
+    use cases::Harness;
+    use palace::{AssertRequest, InvalidateRequest, Position, RecallRequest, RevertRequest};
+
+    let first_dir = tempfile::tempdir().unwrap();
+    let first = palace::Palace::open_sqlite(first_dir.path().join("store.sqlite3")).unwrap();
+    let world = "transfer-round-trip";
+    let asserted = first
+        .assert(AssertRequest {
+            world: world.into(),
+            observer: "rand".into(),
+            subject: "moiraine".into(),
+            key: Some("slot".into()),
+            at: Position::from_vec(vec![1]),
+            payload: vec![0, 255],
+        })
+        .unwrap();
+    first
+        .assert(AssertRequest {
+            world: world.into(),
+            observer: "rand".into(),
+            subject: "moiraine".into(),
+            key: Some("slot".into()),
+            at: Position::from_vec(vec![4]),
+            payload: b"later".to_vec(),
+        })
+        .unwrap();
+    let ended = first
+        .invalidate(InvalidateRequest {
+            world: world.into(),
+            fact_id: asserted.fact_id,
+            at: Position::from_vec(vec![2]),
+        })
+        .unwrap();
+    first
+        .revert(RevertRequest {
+            world: world.into(),
+            seq: ended.seq,
+        })
+        .unwrap();
+
+    let postgres_store = Postgres::new();
+    let middle = postgres_store.open();
+    assert_eq!(
+        middle
+            .import(world, &first.export(world).unwrap())
+            .unwrap()
+            .head_seq,
+        4
+    );
+    let last_dir = tempfile::tempdir().unwrap();
+    let last = palace::Palace::open_sqlite(last_dir.path().join("store.sqlite3")).unwrap();
+    assert_eq!(
+        last.import(world, &middle.export(world).unwrap())
+            .unwrap()
+            .head_seq,
+        4
+    );
+
+    for seq in [None, Some(0), Some(1), Some(3), Some(4)] {
+        for at in [1, 2, 4, 5] {
+            let request = RecallRequest {
+                world: world.into(),
+                observer: "rand".into(),
+                subject: "moiraine".into(),
+                at: Position::from_vec(vec![at]),
+                with_previous: true,
+                as_of_seq: seq,
+            };
+            assert_eq!(
+                super::canonical::encode_recall(&first.recall(request.clone()).unwrap()),
+                super::canonical::encode_recall(&last.recall(request).unwrap())
+            );
+        }
+    }
+    let ids =
+        |rows: Vec<palace::FactRow>| rows.into_iter().map(|row| row.fact_id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(first.probe_fact_rows(world).unwrap()),
+        ids(last.probe_fact_rows(world).unwrap())
+    );
+}

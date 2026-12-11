@@ -27,17 +27,19 @@ mod slot;
 /// SQLite storage.
 #[cfg(feature = "sqlite")]
 mod sqlite;
+/// Versioned export document conversion and validation.
+mod transfer;
 
 pub use error::PalaceError;
 #[doc(hidden)]
 pub use model::FactRow;
+#[cfg(feature = "postgres")]
+pub use model::PostgresMigration;
 pub use model::{
-    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult,
+    AssertRequest, AssertResult, Fact, HistoryEntry, HistoryRequest, HistoryResult, ImportResult,
     InvalidateRequest, InvalidateResult, Memory, Op, RecallAllRequest, RecallAllResult,
     RecallRequest, RecallResult, RevertRequest, RevertResult,
 };
-#[cfg(feature = "postgres")]
-pub use model::PostgresMigration;
 pub use palace::Palace;
 pub use position::Position;
 
